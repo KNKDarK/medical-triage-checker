@@ -23,8 +23,11 @@ from medtriage.intake.precautions import emergency_phrases, return_precautions
 from medtriage.engine.risk import assess_clinical_risk
 from medtriage.engine.extractor import extract_medical_entities
 from medtriage.intake.understanding import (
+    EXTREME_READING_NOTE,
     PEDIATRIC_VITALS_WARNING,
+    absence_phrases,
     correct_entities,
+    extreme_reading_warnings,
     entity_signature,
     format_findings,
     paediatric_vitals_warning,
@@ -337,3 +340,120 @@ class TestHandoffIsPlainText:
         # characters stay as the patient typed them and are never interpreted.
         assert "<b>pain</b> & co" in card
         assert "&lt;" not in card
+
+
+class TestAbsentFunctionQuoting:
+    """QA-04: a finding the phrase list cannot extract, shown verbatim.
+
+    "he is not breathing" is an absence rule, so the tier is right - but nothing
+    lands in ``symptoms_found``, and the card said "Findings: none recorded".
+    """
+
+    def test_the_phrases_are_found_in_the_patients_words(self):
+        assert absence_phrases("he is not breathing") == ["not breathing"]
+        assert absence_phrases("no pulse and not responding") == [
+            "no pulse", "not responding"]
+        assert absence_phrases("bleeding won't stop") == ["bleeding won't stop"]
+
+    def test_ordinary_text_yields_nothing(self):
+        assert absence_phrases("chest pain for 30 minutes") == []
+        assert absence_phrases("") == []
+        assert absence_phrases(None) == []
+
+    def test_the_card_quotes_them_without_a_diagnosis(self):
+        narrative = "my father is not breathing"
+        entities = extract_medical_entities(narrative)
+        assessment = assess_narrative(narrative)
+        card = build_handoff(entities, {}, assessment, include_tier=False)
+        assert "In the patient's own words" in card
+        assert '"not breathing"' in card
+        assert "respiratory arrest" not in card
+        # No tier in intake mode, before or after this change.
+        assert "THIS TOOL'S TIER" not in card
+        assert "EMERGENCY" not in card
+
+    def test_red_flag_reasons_reach_the_prototype_but_not_the_patient(self):
+        """A red-flag reason names a diagnosis ("(ACS/MI risk)"); intake may not."""
+        narrative = "chest pain for 30 minutes and sweating"
+        entities = extract_medical_entities(narrative)
+        assessment = assess_narrative(narrative)
+        prototype = build_handoff(entities, {}, assessment)
+        intake = build_handoff(entities, {}, assessment, include_tier=False)
+        assert "ACS/MI risk" in prototype
+        assert "ACS/MI risk" not in intake
+        # The finding itself is still there, in the patient's words.
+        assert "Findings: chest pain, sweating" in intake
+        assert "Reason: Reported: chest pain" in intake
+
+    def test_a_normal_card_has_no_such_line(self):
+        narrative = "chest pain for 30 minutes"
+        entities = extract_medical_entities(narrative)
+        card = build_handoff(entities, {}, assess_narrative(narrative),
+                             include_tier=False)
+        assert "In the patient's own words" not in card
+
+
+class TestDisplayVocabulary:
+    """QA-12/QA-13: no engine keys reach a human."""
+
+    def test_measured_vitals_carry_labels_and_units(self):
+        summary = understanding_summary(
+            entities_from_checklist(general_symptoms=["Fatigue"]),
+            vitals_from_checklist(101.4, 118, 93, 88),
+        )
+        assert summary["measured_vitals"] == {
+            "Temperature": "101.4 °F",
+            "Heart rate": "118 bpm",
+            "SpO2": "93%",
+            "Systolic BP": "88 mmHg",
+        }
+        assert summary["unmeasured_vitals"] == []
+
+    def test_unmeasured_vitals_are_named_not_keyed(self):
+        summary = understanding_summary(entities_from_checklist(general_symptoms=["Fatigue"]))
+        assert summary["unmeasured_vitals"] == [
+            "Temperature", "Heart rate", "SpO2", "Systolic BP"]
+
+    def test_the_card_missing_list_uses_the_same_words(self):
+        narrative = "chest pain for 30 minutes"
+        entities = extract_medical_entities(narrative)
+        card = build_handoff(entities, {}, assess_narrative(narrative),
+                             include_tier=False)
+        for line in ("- Temperature not measured", "- Heart rate not measured",
+                     "- SpO2 not measured", "- Systolic BP not measured"):
+            assert line in card
+        assert "heart_rate" not in card
+
+
+class TestExtremeReadingCheck:
+    """QA-05: an input-sanity prompt, not a tier."""
+
+    def test_a_low_reading_is_flagged_in_a_neutral_way(self):
+        warnings = extreme_reading_warnings({"spo2": 60})
+        assert len(warnings) == 1
+        assert "SpO2 60%" in warnings[0]
+        assert "call 112 or 108" in warnings[0]
+        assert EXTREME_READING_NOTE in warnings[0]
+        for forbidden in ("EMERGENCY", "URGENT", "UNDETERMINED", "tier"):
+            assert forbidden not in warnings[0]
+
+    @pytest.mark.parametrize("vitals", [
+        {"temperature": 95.0}, {"temperature": 103.9}, {"heart_rate": 45},
+        {"heart_rate": 140}, {"spo2": 90}, {"blood_pressure": "90"},
+        {"blood_pressure": "180"}, {},
+    ])
+    def test_readings_at_the_edge_are_not_flagged(self, vitals):
+        assert extreme_reading_warnings(vitals) == []
+
+    @pytest.mark.parametrize("vitals, expected", [
+        ({"temperature": 94.9}, "Temperature"),
+        ({"temperature": 104.0}, "Temperature"),
+        ({"heart_rate": 44}, "Heart rate"),
+        ({"heart_rate": 141}, "Heart rate"),
+        ({"spo2": 89}, "SpO2"),
+        ({"blood_pressure": "89"}, "Systolic BP"),
+        ({"blood_pressure": "181"}, "Systolic BP"),
+    ])
+    def test_beyond_the_edge_is_flagged(self, vitals, expected):
+        warnings = extreme_reading_warnings(vitals)
+        assert warnings and warnings[0].startswith(expected)

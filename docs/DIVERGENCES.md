@@ -457,3 +457,44 @@ Two rules stay absolute:
 2. The packet is regenerated, not edited: run the script after any rule change.
    `review_packet/*.xlsx` is ignored because it is a binary copy of the CSVs; the
    CSVs and the guide are committed so a reviewer can read them from the repo.
+
+
+## 10. Vocabulary gaps the audit measured (recorded, not patched)
+
+A read-only audit on 2026-12-27 ran realistic patient phrasings through the
+extractor. Seventeen of twenty produced **no findings at all**, which the card
+reports as `Findings: none recorded` - a true statement about the phrase list and
+a false one about the patient. Each is now a case in `tests/cases.yaml`
+(tag `vocabulary-gap`, tag `clinician-review`), so the behaviour is frozen and
+visible rather than accidental.
+
+The ones that matter most:
+
+| Phrase | Today | What a reviewer needs to decide |
+| --- | --- | --- |
+| `"tooth pain"`, `"my tooth hurts"` | no findings, `UNDETERMINED` | Is dental pain in scope? |
+| `"my leg is bleeding"`, `"my finger is bleeding"`, `"bleeding from my finger"` | no findings, `UNDETERMINED` | Only qualified/critical bleeding is in the table; unqualified `bleeding` matches nothing |
+| `"having a heart attack"` | `EMERGENCY` via a red flag, **no** symptom extracted | Add the synonym, or accept tier-without-findings? |
+| `"ear ache since morning"` | `aches` (`NON-URGENT`) | Loses the site: needs a site-bearing finding, not the generic ache |
+| `"burning when I pee"` | `burn` | Dysuria framing lost |
+| `"chest pian"`, `"shortnes of breath"` | no findings | Typo tolerance: fuzzy match, or a "did you mean?" prompt? |
+| `"sir dard"`, `"pet mein dard"`, `"bukhar"` (Hinglish) | no findings | A whole language gets zero coverage - including the cue lists (negation, experiencer, temporality) |
+
+**Why nothing was added.** A synonym is clinical content. It ships
+`verified: false`, `source: null`, `reviewer: null`, and it moves
+`ruleset_version`; none of that is allowed to happen quietly inside an
+infrastructure fix. `ruleset_version` is
+`6f9847a3b93006688118c510479bac8fde036efb42a93733c84bde47418147bd` before and
+after this work, and no rule, pattern or keyword table was touched.
+
+**Extreme numeric readings (QA-22)** are recorded the same way: `temp 90 °F` and
+`SBP 80 mmHg` score `UNDETERMINED` in the engine, because no rule escalates on a
+single extreme number. Intake now adds a neutral *input-sanity* warning (see
+section 7) which is not a tier and does not claim to be one. Whether a
+hypothermic temperature or a systolic of 80 should raise the tier is a clinical
+decision, and it needs a source.
+
+**The intake screen's own gaps** are handled outside the rules: an unmatched
+phrasing gets the explicit "no specific symptom keywords were recognised" notice,
+the patient's own words stay verbatim on the card, and absence phrases
+(`"not breathing"`, `"no pulse"`, …) are quoted rather than silently dropped.

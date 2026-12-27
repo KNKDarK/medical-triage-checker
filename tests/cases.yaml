@@ -475,3 +475,137 @@ cases:
     expect: {tier: UNDETERMINED}
     tags: [correction, denial]
     note: "A symptom that is both reported and denied stays reported. Bare 'fever' has no rule of its own, so the tier is UNDETERMINED, not a reassuring one."
+
+  # ---------------------------------------------------------------------
+  # Vocabulary gaps (added 2026-12-27, QA audit QA-08/QA-09/QA-22).
+  #
+  # These cases freeze behaviour that is WRONG for the patient and must not be
+  # changed without a clinician: a realistic phrasing that extracts nothing reads
+  # as "no findings", and `UNDETERMINED` is not a reassurance the patient can
+  # act on. They are recorded here, not patched into `rules.py`, because adding
+  # synonyms is clinical content: it ships `verified: false`, `source: null`,
+  # `reviewer: null` and a called-out ruleset_version bump.
+  #
+  # Reviewing them: if a phrase starts matching, the tier moves and the case
+  # fails - update the case deliberately and delete the matching note below.
+  # ---------------------------------------------------------------------
+  - name: vocabulary - tooth pain extracts nothing
+    kind: narrative
+    input: {narrative: "tooth pain"}
+    expect: {tier: UNDETERMINED, symptoms_absent: ["tooth pain"]}
+    tags: [vocabulary-gap, clinician-review, narrative]
+
+  - name: vocabulary - finger bleeding extracts nothing
+    kind: narrative
+    input: {narrative: "my finger is bleeding"}
+    expect: {tier: UNDETERMINED, symptoms_absent: ["bleeding"]}
+    tags: [vocabulary-gap, clinician-review, narrative]
+    note: "'bleeding' alone is not in the phrase list; only the qualified/critical forms are."
+
+  - name: vocabulary - bleeding from my finger extracts nothing
+    kind: narrative
+    input: {narrative: "bleeding from my finger"}
+    expect: {tier: UNDETERMINED}
+    tags: [vocabulary-gap, clinician-review, narrative]
+
+  - name: vocabulary - leg bleeding extracts nothing
+    kind: narrative
+    input: {narrative: "my leg is bleeding"}
+    expect: {tier: UNDETERMINED, symptoms_absent: ["bleeding"]}
+    tags: [vocabulary-gap, clinician-review, narrative]
+
+  - name: vocabulary - having a heart attack
+    kind: narrative
+    input: {narrative: "having a heart attack"}
+    expect: {tier: EMERGENCY, symptoms_absent: ["heart attack"]}
+    tags: [vocabulary-gap, clinician-review, narrative]
+    note: "The tier is right through a red-flag phrase, but no symptom is extracted, so the card reads 'Findings: none recorded'. Left unwired on purpose: only a reviewer may add the synonym."
+
+  - name: vocabulary - typo chest pian extracts nothing
+    kind: narrative
+    input: {narrative: "chest pian"}
+    expect: {tier: UNDETERMINED}
+    tags: [vocabulary-gap, clinician-review, typo]
+
+  - name: vocabulary - typo shortnes of breath extracts nothing
+    kind: narrative
+    input: {narrative: "shortnes of breath"}
+    expect: {tier: UNDETERMINED}
+    tags: [vocabulary-gap, clinician-review, typo]
+
+  - name: vocabulary - throat is sore extracts nothing
+    kind: narrative
+    input: {narrative: "throat is sore"}
+    expect: {tier: UNDETERMINED}
+    tags: [vocabulary-gap, clinician-review, narrative]
+
+  - name: vocabulary - my back hurts extracts nothing
+    kind: narrative
+    input: {narrative: "my back hurts"}
+    expect: {tier: UNDETERMINED}
+    tags: [vocabulary-gap, clinician-review, narrative]
+
+  - name: vocabulary - my tooth hurts extracts nothing
+    kind: narrative
+    input: {narrative: "my tooth hurts"}
+    expect: {tier: UNDETERMINED}
+    tags: [vocabulary-gap, clinician-review, narrative]
+
+  - name: vocabulary - cannot sleep and heart races extracts nothing
+    kind: narrative
+    input: {narrative: "cant sleep and my heart races"}
+    expect: {tier: UNDETERMINED}
+    tags: [vocabulary-gap, clinician-review, narrative]
+
+  - name: vocabulary - dizzy on standing extracts nothing
+    kind: narrative
+    input: {narrative: "feeling dizzy when I stand"}
+    expect: {tier: UNDETERMINED}
+    tags: [vocabulary-gap, clinician-review, narrative]
+
+  - name: vocabulary - Hinglish headache extracts nothing
+    kind: narrative
+    input: {narrative: "sir dard"}
+    expect: {tier: UNDETERMINED}
+    tags: [vocabulary-gap, clinician-review, hinglish, non-english]
+
+  - name: vocabulary - Hinglish stomach ache extracts nothing
+    kind: narrative
+    input: {narrative: "pet mein dard"}
+    expect: {tier: UNDETERMINED}
+    tags: [vocabulary-gap, clinician-review, hinglish, non-english]
+
+  - name: vocabulary - Hinglish fever extracts nothing
+    kind: narrative
+    input: {narrative: "bukhar"}
+    expect: {tier: UNDETERMINED}
+    tags: [vocabulary-gap, clinician-review, hinglish, non-english]
+    note: "English-only vocabularies: an entire language gets zero findings, and no cue list (negation, experiencer, temporality) covers it either."
+
+  - name: vocabulary - burning when I pee is flattened to burn
+    kind: narrative
+    input: {narrative: "burning when I pee"}
+    expect: {symptoms_include: ["burn"]}
+    tags: [vocabulary-gap, clinician-review, granularity]
+    note: "Extracted as the generic 'burn': the dysuria/urinary framing is lost, which is the same class of loss as 'ear ache' -> 'aches'."
+
+  - name: granularity - ear ache becomes aches
+    kind: narrative
+    input: {narrative: "ear ache since morning"}
+    expect: {tier: NON-URGENT, symptoms_include: ["aches"]}
+    tags: [vocabulary-gap, clinician-review, granularity, qa-09]
+    note: "QA-09: 'ear ache' loses its site and becomes the generic 'aches'. The record needs the site, not just that something aches."
+
+  - name: extreme reading - temp 90 F does not escalate
+    kind: narrative
+    input: {narrative: "temp 90 °F"}
+    expect: {tier: UNDETERMINED}
+    tags: [vocabulary-gap, clinician-review, vitals, qa-22]
+    note: "QA-22: 90 °F is hypothermic and scores nothing. The engine does not escalate on an extreme numeric reading; intake now adds a neutral 'unusual reading to type' warning, which is an input check, not a tier."
+
+  - name: extreme reading - SBP 80 does not escalate
+    kind: narrative
+    input: {narrative: "SBP 80 mmHg"}
+    expect: {tier: UNDETERMINED}
+    tags: [vocabulary-gap, clinician-review, vitals, qa-22]
+    note: "QA-22: systolic 80 is scored as a plausible reading and changes nothing. Same gap as temp 90 °F."

@@ -168,6 +168,13 @@ def build_handoff(entities: Dict[str, Any],
     for reason in assessment.reasons:
         if reason.startswith("Red flag:"):
             continue
+        if not include_tier and ("red flag" in reason.lower()
+                                 or "care tier" in reason.lower()):
+            # In the patient-facing mode a red-flag reason names a diagnosis
+            # ("Chest pain/pressure (ACS/MI risk)"), and a tier explanation names
+            # a tier this mode does not show. The finding and the patient's own
+            # words are still on the card; the label is not.
+            continue
         lines.append(f"  Reason: {reason}")
 
     lines.append("")

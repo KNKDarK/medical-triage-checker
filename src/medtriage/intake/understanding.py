@@ -57,14 +57,16 @@ EXTREME_READING_NOTE = "This is a typing check, not a diagnosis."
 #: the intake screen only quotes the patient's own words back to them.
 ABSENCE_RULE_PREFIX = "risk.absence."
 
-#: (key, label, unit, below, at-or-above) for readings worth a second look before
-#: anyone acts on them. Deliberately loose: these are typing/device checks, not
-#: clinical thresholds, which is why the message says so.
+#: (key, label, unit, below, above, above_is_inclusive) for readings worth a
+#: second look before anyone acts on them. Deliberately loose and deliberately
+#: unverified: these are typing/device checks, not clinical thresholds, which is
+#: why the message says so. A high threshold is exclusive unless noted, so a
+#: textbook "140/90" does not produce a warning on every second patient.
 _EXTREME_READINGS = (
-    ("temperature", "Temperature", " \u00b0F", 95.0, 104.0),
-    ("heart_rate", "Heart rate", " bpm", 45.0, 140.0),
-    ("spo2", "SpO2", "%", 90.0, None),
-    ("blood_pressure", "Systolic BP", " mmHg", 90.0, 180.0),
+    ("temperature", "Temperature", " \u00b0F", 95.0, 104.0, True),
+    ("heart_rate", "Heart rate", " bpm", 45.0, 140.0, False),
+    ("spo2", "SpO2", "%", 90.0, None, False),
+    ("blood_pressure", "Systolic BP", " mmHg", 90.0, 180.0, False),
 )
 
 
@@ -112,7 +114,7 @@ def extreme_reading_warnings(vitals: Optional[Dict[str, Any]]) -> List[str]:
     """
     vitals = vitals or {}
     warnings: List[str] = []
-    for key, label, suffix, below, above in _EXTREME_READINGS:
+    for key, label, suffix, below, above, above_inclusive in _EXTREME_READINGS:
         raw = vitals.get(key)
         if raw is None or str(raw).strip() == "":
             continue
@@ -120,6 +122,9 @@ def extreme_reading_warnings(vitals: Optional[Dict[str, Any]]) -> List[str]:
             value = float(str(raw).split("/")[0])
         except (TypeError, ValueError):
             continue
+        too_high = above is not None and (
+            value >= above if above_inclusive else value > above
+        )
         if below is not None and value < below:
             warnings.append(
                 f"{label} {format_vital(raw, suffix)} is an unusual reading to type. "
@@ -127,7 +132,7 @@ def extreme_reading_warnings(vitals: Optional[Dict[str, Any]]) -> List[str]:
                 f"is {format_vital(raw, suffix)}, call 112 or 108 now. "
                 + EXTREME_READING_NOTE
             )
-        elif above is not None and value >= above:
+        elif too_high:
             warnings.append(
                 f"{label} {format_vital(raw, suffix)} is an unusual reading to type. "
                 f"Double-check the device, the number and the unit - and if it really "
