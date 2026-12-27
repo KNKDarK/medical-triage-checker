@@ -13,23 +13,35 @@ deliberately deferred.
 ## Run it
 
 ```bash
-./start.sh                  # prototype mode: the full triage surface (port 8501)
-./start.sh --mode intake    # intake only: records symptoms, shows no tier or score
+./start.sh                  # intake mode, on this machine only (port 8501)
+./start.sh --mode prototype # the triage surface: shows an unverified tier
 ./start.sh --mode shadow    # intake, with a shadow-mode banner
+./start.sh --preview        # bind 0.0.0.0 + CORS/XSRF off, for a proxy or LAN
 ./start.sh --dry-run        # print the exact command, start nothing
 ```
 
+`intake` is the default because it is the only mode that makes no claim about
+urgency: it records what you describe and hands it to a clinician. The prototype
+tier is an explicit opt-in, and the script says on screen that all 72 rules are
+drafts.
+
+**Reachability is opt-in too.** By default the server binds `127.0.0.1` and
+Streamlit's CORS and XSRF protection stay on, so running `./start.sh` on shared
+Wi-Fi does not serve the app to everyone on it. `--preview` (alias `--lan`) binds
+`0.0.0.0` and turns those checks off, which is what a preview proxy needs — use it
+only behind a proxy or on a network you trust, never on an open one.
+
 The script picks a Python 3.9+ interpreter, installs `requirements.txt` into
-`.venv/` the first time, skips a port that is already in use, and prints the URL.
-`--help` lists the options; `APP_MODE` and `PORT` work as environment variables
-too. If Streamlit is already importable nothing is installed, so a second run is
-immediate.
+`.venv/` the first time, and skips a port that is already in use. If Python cannot
+create a virtualenv it **stops** and tells you to install `python3-venv`; it never
+installs into system Python. `--help` lists the options; `APP_MODE` and `PORT`
+work as environment variables too. If Streamlit is already importable nothing is
+installed, so a second run is immediate.
 
-Any other way of running it is just `streamlit run streamlit_app.py`, with
-`APP_MODE` set to `prototype_triage` (default), `intake` or `shadow_triage`. An
-unknown value raises instead of falling back to the prototype, because the
-default is the only mode that shows a tier.
-
+Any other way of running it is `streamlit run streamlit_app.py` with `APP_MODE`
+set to `prototype_triage` (the library default), `intake` or `shadow_triage`. An
+unknown value raises instead of falling back, because the default is the only
+mode that shows a tier.
 
 ## Getting started
 
