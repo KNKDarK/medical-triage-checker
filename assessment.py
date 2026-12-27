@@ -129,7 +129,7 @@ def _vital_score(vitals: Dict[str, Any]) -> Tuple[float, List[str]]:
     temperature = vitals.get("temperature")
     if temperature is not None and temperature > 99:
         score += min(temperature - 97, 15)
-        notes.append(f"temperature {temperature:g}F")
+        notes.append(f"temperature {temperature:g}\u00b0F")
 
     systolic = _systolic(vitals)
     if systolic is not None and (systolic > 140 or systolic < 90):

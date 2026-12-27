@@ -98,3 +98,23 @@ a diff rather than a silent change.
   plus the `ruleset_version` hash, and every export repeats both.
 * UNDETERMINED is presented as "not a clean bill of health", never as self-care.
 * Unmeasured vitals are listed as missing data; they are never scored as normal.
+* "Here's what I understood" is rendered **before** the tier and is editable, so a
+  patient can add a symptom the phrase list missed (or delete one it invented)
+  and see the tier change. Corrections are re-matched by the same rules, so a
+  corrected phrase no rule knows about lands in UNDETERMINED - visibly - rather
+  than being silently accepted.
+* Return precautions are generated per tier with explicit time bounds ("12
+  hours", "3 days", "7 days", "now"), and the emergency-override list inside them
+  is derived from the red-flag tables (`precautions.emergency_phrases()`), so it
+  cannot fall behind the rules.
+* The clinician handoff card (`handoff.build_handoff`) is plain text, available to
+  guests too, and repeats the ruleset hash and the disclaimer. It lists what was
+  measured *and* what was not, because "not measured" is the thing a clinician
+  most needs to notice.
+
+**Correction loop, remaining divergence:** corrections edit `symptoms_found` and
+`negated_symptoms` as free text, so they are matched by the same phrase list that
+limited the extractor in the first place. A patient who writes "heart feels
+funny" gets no rule match; the card and the tier both say UNDETERMINED, which is
+honest but not helpful. Extending the vocabulary is a clinical-content change and
+is out of scope for this phase.

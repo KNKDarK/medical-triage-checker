@@ -11,6 +11,14 @@ from clinical_risk_assessment import assess_clinical_risk, build_vitals
 from clinical_triage_router import route_patient, tier_rank
 from assessment import DISCLAIMER, build_assessment
 from checklist import CHECKLIST_GROUPS, entities_from_checklist, vitals_from_checklist
+from handoff import build_handoff
+from precautions import return_precautions
+from understanding import (
+    correct_entities,
+    entity_signature,
+    format_findings,
+    understanding_summary,
+)
 
 GUEST_LIMIT = 2
 
@@ -23,6 +31,20 @@ def escape_html(value):
 def format_vital(value, unit=""):
     """Render a possibly-unmeasured vital sign without implying a measurement."""
     return "not measured" if value is None else f"{value}{unit}"
+
+
+def tier_view(assessment):
+    """Flatten an Assessment into the values the report tab renders."""
+    return (
+        assessment.tier,
+        assessment.score,
+        list(assessment.red_flags),
+        [reason for reason in assessment.reasons if not reason.startswith("Red flag:")],
+        list(assessment.missing_data),
+        list(assessment.worst_case),
+        tier_rank(assessment.tier) >= tier_rank("EMERGENCY"),
+        tier_rank(assessment.tier) >= tier_rank("URGENT"),
+    )
 
 
 st.set_page_config(page_title="MedTriage Pro+", page_icon="🏥", layout="wide")
@@ -369,15 +391,11 @@ except ValueError as exc:
 
 ASSESSMENT = build_assessment(_entities, _vitals)
 
-triage_tier = ASSESSMENT.tier
-severity_score = ASSESSMENT.score
-red_flags = list(ASSESSMENT.red_flags)
-reasons = [reason for reason in ASSESSMENT.reasons if not reason.startswith("Red flag:")]
-missing_data = list(ASSESSMENT.missing_data)
-worst_case = list(ASSESSMENT.worst_case)
+(
+    triage_tier, severity_score, red_flags, reasons,
+    missing_data, worst_case, is_emergency, needs_doctor,
+) = tier_view(ASSESSMENT)
 unmeasured_vitals = list(ASSESSMENT.unmeasured_vitals)
-is_emergency = tier_rank(triage_tier) >= tier_rank("EMERGENCY")
-needs_doctor = tier_rank(triage_tier) >= tier_rank("URGENT")
 
 HEALTH_TIPS = {
     "EMERGENCY": [
@@ -459,6 +477,76 @@ with tab_report:
         if not has_any_symptom:
             st.session_state._report_counted = False
 
+        # ------------------------------------------------------------------
+        # "Here's what I understood" - shown BEFORE the tier, and editable.
+        # The extractor works from a phrase list, so a patient who sees that
+        # "tight chest" did not become "chest pain" can fix it instead of
+        # silently receiving a less urgent tier.
+        # ------------------------------------------------------------------
+        _understood = understanding_summary(_entities, _vitals)
+        _signature = entity_signature(_entities, _vitals)
+        if st.session_state.get("_understood_signature") != _signature:
+            st.session_state["_understood_signature"] = _signature
+            st.session_state["understood_findings"] = format_findings(_understood["findings"])
+            st.session_state["understood_denials"] = format_findings(_understood["denials"])
+            st.session_state["understood_timeline"] = _understood["timeline"]
+
+        with st.expander("📝 Here's what I understood — correct anything before you use this",
+                         expanded=True):
+            st.caption(
+                "This is exactly what the rules see. If a symptom is missing or wrong, "
+                "change it here and the tier below updates."
+            )
+            _who = []
+            if _understood["age"] is not None:
+                _who.append(f"age {_understood['age']}")
+            if _understood["sex"]:
+                _who.append(str(_understood["sex"]))
+            st.markdown(
+                "**Profile:** " + (escape_html(", ".join(_who)) if _who else "not stated")
+                + (" &nbsp;|&nbsp; **Conditions:** " + escape_html(", ".join(_understood["conditions"]))
+                   if _understood["conditions"] else "")
+            )
+            col_f, col_d = st.columns(2)
+            with col_f:
+                findings_text = st.text_area(
+                    "Symptoms I found (comma separated)",
+                    key="understood_findings", height=90,
+                    help="These are the findings the rules matched.",
+                )
+            with col_d:
+                denials_text = st.text_area(
+                    "Symptoms I do NOT have (comma separated)",
+                    key="understood_denials", height=90,
+                    help="Denials are kept separate and never scored as findings.",
+                )
+            timeline_text = st.text_input("Timeline", key="understood_timeline",
+                                          help="e.g. 3 days, since yesterday")
+
+            _measured = ", ".join(
+                f"{key} {value}" for key, value in _understood["measured_vitals"].items()
+            ) or "nothing measured"
+            st.markdown(f"**Measured:** {escape_html(_measured)}")
+            if _understood["unmeasured_vitals"]:
+                st.caption(
+                    "Not measured (never scored as normal): "
+                    + escape_html(", ".join(_understood["unmeasured_vitals"]))
+                )
+
+        # Corrections run before the tier, so what is displayed below is what was
+        # scored - there is no second, invisible copy of the findings.
+        _entities = correct_entities(
+            _entities,
+            findings=findings_text,
+            denials=denials_text,
+            timeline=timeline_text,
+        )
+        ASSESSMENT = build_assessment(_entities, _vitals)
+        (
+            triage_tier, severity_score, red_flags, reasons,
+            missing_data, worst_case, is_emergency, needs_doctor,
+        ) = tier_view(ASSESSMENT)
+
         triage_color = "#d32f2f" if is_emergency else "#fbc02d" if needs_doctor else "#388e3c"
 
         st.subheader("📋 Triage Assessment")
@@ -529,6 +617,13 @@ with tab_report:
                 st.markdown("**What a clinician would want to exclude**")
                 for item in worst_case:
                     st.markdown(f"- {escape_html(item)}")
+
+        with st.expander("🛑 Return precautions — what would change this advice",
+                         expanded=not (is_emergency or needs_doctor)):
+            st.caption("Every line has a time bound. The emergency list comes from the red-flag "
+                       "rules, not from a separate hand-written list.")
+            for precaution in return_precautions(triage_tier):
+                st.markdown(f"- {escape_html(precaution)}")
 
         st.divider()
 
@@ -603,6 +698,22 @@ with tab_report:
                 🫂 Crisis Helpline (988)</a>
             </div>
             """, unsafe_allow_html=True)
+
+        st.divider()
+
+        # Copyable handoff: available to everyone. A patient who has been told to
+        # be seen today needs something to hand over, not an upsell.
+        st.subheader("🧾 What to tell the clinician")
+        st.caption("Copy this. It contains only what this tool recorded, plus what it did not.")
+        _handoff = build_handoff(_entities, _vitals, ASSESSMENT)
+        st.code(_handoff, language="")
+        st.download_button(
+            "📥 Download clinician handoff (.txt)",
+            data=_handoff,
+            file_name=f"triage_handoff_{datetime.now().strftime('%Y%m%d_%H%M')}.txt",
+            mime="text/plain",
+            use_container_width=True,
+        )
 
         st.divider()
 

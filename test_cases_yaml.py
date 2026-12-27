@@ -14,11 +14,12 @@ import pytest
 
 from assessment import assess_narrative, build_assessment
 from checklist import entities_from_checklist, vitals_from_checklist
+from understanding import correct_entities
 
 CASES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cases.yaml")
 VITAL_KEYS = ("temperature_f", "heart_rate", "spo2", "systolic_bp")
 REQUIRED_FIELDS = ("name", "kind", "input", "expect")
-KNOWN_KINDS = ("narrative", "checklist")
+KNOWN_KINDS = ("narrative", "checklist", "correction")
 
 
 def load_cases():
@@ -43,6 +44,19 @@ def _run(case):
             vitals = inputs.pop("vitals", None) or {}
             entities = entities_from_checklist(**inputs)
             return build_assessment(entities, vitals_from_checklist(**vitals)), None
+
+        if case["kind"] == "correction":
+            # The patient edits "here's what I understood" before the tier.
+            checklist_inputs = inputs.get("checklist") or {}
+            vitals = checklist_inputs.pop("vitals", None) or {}
+            entities = entities_from_checklist(**checklist_inputs)
+            corrected = correct_entities(
+                entities,
+                findings=inputs.get("findings"),
+                denials=inputs.get("denials"),
+                timeline=inputs.get("timeline"),
+            )
+            return build_assessment(corrected, vitals_from_checklist(**vitals)), None
 
         raise AssertionError(f"unknown kind {case['kind']!r}")
     except Exception as exc:  # noqa: BLE001 - the expected error is part of the case

@@ -211,3 +211,42 @@ cases:
     input: {}
     expect: {tier: UNDETERMINED, score: 0}
     tags: [audit]
+
+  # ---------------------------------------------------------------------
+  # "Here's what I understood": the patient corrects the extraction.
+  # ---------------------------------------------------------------------
+  - name: correction - patient removes chest pain after reading it back
+    kind: correction
+    input:
+      checklist: {emergency_symptoms: ["Chest pain or pressure"]}
+      findings: "mild fatigue"
+    expect: {tier: HOME-CARE}
+    tags: [correction]
+    note: "The chief complaint follows the correction, otherwise the stale one keeps matching."
+
+  - name: correction - patient adds the symptom the extractor missed
+    kind: correction
+    input:
+      checklist: {general_symptoms: ["Fatigue"]}
+      findings: "mild fatigue, chest pain"
+    expect: {tier: EMERGENCY}
+    tags: [correction]
+
+  - name: correction - denial does not become a finding
+    kind: correction
+    input:
+      checklist: {general_symptoms: ["Fatigue"]}
+      findings: "mild fatigue"
+      denials: "chest pain"
+    expect: {tier: HOME-CARE}
+    tags: [correction, denial]
+
+  - name: correction - contradiction keeps the finding
+    kind: correction
+    input:
+      checklist: {general_symptoms: ["Fatigue"]}
+      findings: "fever"
+      denials: "fever"
+    expect: {tier: UNDETERMINED}
+    tags: [correction, denial]
+    note: "A symptom that is both reported and denied stays reported. Bare 'fever' has no rule of its own, so the tier is UNDETERMINED, not a reassuring one."

@@ -56,7 +56,7 @@ class ClinicalRiskAssessmentEngine:
     VITAL_RED_FLAGS = {
         "risk.vital.temperature_high": Rule(
             id="risk.vital.temperature_high", tier="EMERGENCY", patterns=(),
-            description="Measured temperature >= 103 F",
+            description="Measured temperature >= 103 °F",
         ),
         "risk.vital.heart_rate_critical": Rule(
             id="risk.vital.heart_rate_critical", tier="EMERGENCY", patterns=(),
