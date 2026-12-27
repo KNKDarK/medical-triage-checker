@@ -1,1 +1,4 @@
-streamlit>=1.32
+# The layout uses `width=`/`icon=` on buttons (Streamlit 1.69 verified in CI and
+# in the tests). The old floor of 1.32 would install a version without them and
+# crash on the first render, so the floor is the tested version.
+streamlit>=1.69,<2
