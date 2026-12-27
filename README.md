@@ -10,6 +10,27 @@ unverified rules). Before relying on it for anything real, read
 [DIVERGENCES.md](DIVERGENCES.md) - known gaps, behaviour changes, and what is
 deliberately deferred.
 
+## Run it
+
+```bash
+./start.sh                  # prototype mode: the full triage surface (port 8501)
+./start.sh --mode intake    # intake only: records symptoms, shows no tier or score
+./start.sh --mode shadow    # intake, with a shadow-mode banner
+./start.sh --dry-run        # print the exact command, start nothing
+```
+
+The script picks a Python 3.9+ interpreter, installs `requirements.txt` into
+`.venv/` the first time, skips a port that is already in use, and prints the URL.
+`--help` lists the options; `APP_MODE` and `PORT` work as environment variables
+too. If Streamlit is already importable nothing is installed, so a second run is
+immediate.
+
+Any other way of running it is just `streamlit run streamlit_app.py`, with
+`APP_MODE` set to `prototype_triage` (default), `intake` or `shadow_triage`. An
+unknown value raises instead of falling back to the prototype, because the
+default is the only mode that shows a tier.
+
+
 ## Getting started
 
 To make it easy for you to get started with GitLab, here's a list of recommended next steps.
