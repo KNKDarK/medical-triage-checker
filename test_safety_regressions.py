@@ -129,6 +129,15 @@ class TestNegationInRouting(unittest.TestCase):
         _, _, decision = run_pipeline("can't breathe")
         self.assertEqual(decision["care_tier"], "EMERGENCY")
 
+    def test_denial_does_not_leak_across_fields(self):
+        # Regression: fields were joined with spaces, so "no fever" in the chief
+        # complaint negated the "cough" symptom extracted from a later sentence.
+        entities = extract_medical_entities("No fever. I have a bad cough.")
+        self.assertIn("cough", entities["symptoms_found"])
+        self.assertIn("fever", entities["negated_symptoms"])
+        _, _, decision = run_pipeline("No fever. I have a bad cough.")
+        self.assertEqual(decision["care_tier"], "NON-URGENT")
+
     def test_asserted_shortness_of_breath_is_at_least_urgent(self):
         _, _, decision = run_pipeline("no chest pain but shortness of breath")
         self.assertIn(decision["care_tier"], ["EMERGENCY", "URGENT"])

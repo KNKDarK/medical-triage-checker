@@ -312,13 +312,13 @@ class ClinicalRiskAssessmentEngine:
             text_parts.append(extracted_entities['chief_complaint'])
         
         if extracted_entities.get('symptoms_found'):
-            text_parts.append(' '.join(extracted_entities['symptoms_found']))
+            text_parts.append(', '.join(extracted_entities['symptoms_found']))
         
         if extracted_entities.get('timeline_onset'):
             text_parts.append(extracted_entities['timeline_onset'])
         
         if extracted_entities.get('aggravating_or_alleviating_factors'):
-            text_parts.append(' '.join(extracted_entities['aggravating_or_alleviating_factors']))
+            text_parts.append(', '.join(extracted_entities['aggravating_or_alleviating_factors']))
         
         # Add vital signs
         if additional_vitals:
@@ -331,7 +331,9 @@ class ClinicalRiskAssessmentEngine:
             if additional_vitals.get('spo2'):
                 text_parts.append(f"SpO2 {additional_vitals['spo2']}")
         
-        return ' '.join(text_parts).lower()
+        # Fields are separated by a clause boundary so a denial in one field
+        # ("no fever") cannot negate a finding in another ("bad cough").
+        return ' . '.join(text_parts).lower()
 
     def _detect_red_flags(self, searchable_text: str) -> List[str]:
         """Detect critical red flags from text."""

@@ -431,11 +431,11 @@ class ClinicalTriageRouter:
             text_parts.append(extracted_entities['chief_complaint'])
         
         if extracted_entities.get('symptoms_found'):
-            text_parts.append(' '.join(extracted_entities['symptoms_found']))
+            text_parts.append(', '.join(extracted_entities['symptoms_found']))
         
         # Add red flags from risk assessment
         if risk_assessment.get('red_flags_present'):
-            text_parts.append(' '.join(risk_assessment['red_flags_present']))
+            text_parts.append(', '.join(risk_assessment['red_flags_present']))
         
         # Add vital signs
         if additional_vitals:
@@ -448,7 +448,10 @@ class ClinicalTriageRouter:
             if additional_vitals.get('spo2'):
                 text_parts.append(f"SpO2 {additional_vitals['spo2']}")
         
-        return ' '.join(text_parts).lower()
+        # Fields are separated by a clause boundary: otherwise a denial in the
+        # chief complaint ("no fever") would negate symptoms extracted from a
+        # later sentence ("I have a bad cough").
+        return ' . '.join(text_parts).lower()
 
     def _check_criteria_match(self, searchable_text: str, criteria_dict: Dict) -> Optional[Dict]:
         """
