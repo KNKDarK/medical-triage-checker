@@ -35,16 +35,17 @@ import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if REPO_ROOT not in sys.path:
-    sys.path.insert(0, REPO_ROOT)
+SRC_ROOT = os.path.join(REPO_ROOT, "src")
+if SRC_ROOT not in sys.path:
+    sys.path.insert(0, SRC_ROOT)
 
-from assessment import assess_narrative, build_assessment  # noqa: E402
-from checklist import entities_from_checklist, vitals_from_checklist  # noqa: E402
-from rules import all_rules, ruleset_version  # noqa: E402
+from medtriage.engine.assessment import assess_narrative, build_assessment  # noqa: E402
+from medtriage.engine.checklist import entities_from_checklist, vitals_from_checklist  # noqa: E402
+from medtriage.engine.rules import all_rules, ruleset_version  # noqa: E402
 
 DEFAULT_OUT = os.path.join(REPO_ROOT, "review_packet")
-CASES_PATH = os.path.join(REPO_ROOT, "cases.yaml")
-DIVERGENCES_PATH = os.path.join(REPO_ROOT, "DIVERGENCES.md")
+CASES_PATH = os.path.join(REPO_ROOT, "tests", "cases.yaml")
+DIVERGENCES_PATH = os.path.join(REPO_ROOT, "docs", "DIVERGENCES.md")
 
 #: Columns a reviewer fills in. They are blank in every export: a pre-filled
 #: verdict is not a review.
@@ -106,7 +107,7 @@ OPEN_QUESTIONS: Tuple[Tuple[str, str, str, str], ...] = (
         "skin_infection",
         "Does a skin infection need its own tier, and at what wording "
         "(cellulitis, spreading redness, hot swollen area)?",
-        "DIVERGENCES.md section 3",
+        "docs/DIVERGENCES.md section 3",
         "It is currently folded into the generic infection wording, so spreading "
         "cellulitis may not escalate.",
     ),
@@ -114,21 +115,21 @@ OPEN_QUESTIONS: Tuple[Tuple[str, str, str, str], ...] = (
         "fainting_age_cutoff",
         "Is 60 the right age cut-off for fainting (risk.fainting.elderly), and "
         "should younger fainting be URGENT rather than unscored?",
-        "DIVERGENCES.md sections 3 and 5",
+        "docs/DIVERGENCES.md sections 3 and 5",
         "The rule was set to preserve prior behaviour, not on evidence.",
     ),
     (
         "risk.concerning.006",
         "Should 'altered mental status' stay EMERGENCY rather than merely "
         "concerning?",
-        "DIVERGENCES.md section 5",
+        "docs/DIVERGENCES.md section 5",
         "It was promoted to keep the retired scorer's behaviour; the promotion "
         "itself has not been reviewed.",
     ),
     (
         "pain_8_9_urgent",
         "Is severe pain (8-9/10) URGENT and never EMERGENCY on its own?",
-        "DIVERGENCES.md section 5",
+        "docs/DIVERGENCES.md section 5",
         "It is the one deliberate de-escalation carried over from the retired "
         "scorer.",
     ),
@@ -137,7 +138,7 @@ OPEN_QUESTIONS: Tuple[Tuple[str, str, str, str], ...] = (
         "After narrowing risk.critical.022 to abdominal pain, should severe "
         "non-abdominal pain get its own rule? 'Severe knee pain' currently ends "
         "UNDETERMINED.",
-        "DIVERGENCES.md sections 3 and 5",
+        "docs/DIVERGENCES.md sections 3 and 5",
         "UNDETERMINED is not reassurance, but a plausible injury falling through "
         "every rule is a coverage gap.",
     ),
@@ -145,7 +146,7 @@ OPEN_QUESTIONS: Tuple[Tuple[str, str, str, str], ...] = (
         "paediatric_vitals_source",
         "Which paediatric vital-sign ranges should replace the adult-only "
         "thresholds, and by which age bands?",
-        "DIVERGENCES.md section 7",
+        "docs/DIVERGENCES.md section 7",
         "age < 18 only warns today: an adult range can flag a normal child and "
         "miss an abnormal one.",
     ),
@@ -243,7 +244,7 @@ def _run_case(case: Dict[str, Any]):
             return build_assessment(entities_from_checklist(**inputs),
                                     vitals_from_checklist(**vitals)), None
         if kind == "correction":
-            from understanding import correct_entities
+            from medtriage.intake.understanding import correct_entities
 
             checklist_inputs = dict(inputs.get("checklist") or {})
             vitals = dict(checklist_inputs.pop("vitals", None) or {})
@@ -422,7 +423,7 @@ the version changes with them.
 ## Pass 3 — the open questions (about 5 minutes)
 
 Open `open_questions.csv`. Six decisions are waiting on a clinician, and each row
-points at the section of `DIVERGENCES.md` where the question is written up. A
+points at the section of `docs/DIVERGENCES.md` where the question is written up. A
 one-line answer is enough to unblock them.
 
 ## When you are done

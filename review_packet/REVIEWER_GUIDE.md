@@ -63,7 +63,7 @@ the version changes with them.
 ## Pass 3 — the open questions (about 5 minutes)
 
 Open `open_questions.csv`. Six decisions are waiting on a clinician, and each row
-points at the section of `DIVERGENCES.md` where the question is written up. A
+points at the section of `docs/DIVERGENCES.md` where the question is written up. A
 one-line answer is enough to unblock them.
 
 ## When you are done

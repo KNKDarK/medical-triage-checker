@@ -29,3 +29,15 @@ mutants/
 # Review packet: the workbook is a binary re-generation of the CSVs, so it is
 # not committed; the CSV/Markdown files are (a reviewer needs them in the repo).
 review_packet/*.xlsx
+
+# Visual Studio / VS Code workspace state.
+.vs/
+
+# Launcher logs (./start.sh --log-file / .\start.ps1 -LogFile). They can contain
+# anything the server printed, so they stay out of the repository.
+logs/
+
+# Build metadata from `pip install -e .`.
+*.egg-info/
+build/
+dist/
