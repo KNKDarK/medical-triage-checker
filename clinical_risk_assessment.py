@@ -38,6 +38,15 @@ class ClinicalRiskAssessment:
 class ClinicalRiskAssessmentEngine:
     """Assesses clinical risk from extracted medical entities."""
 
+    # ABSENT NORMAL FUNCTION - matched *without* negation filtering, because the
+    # denial is the finding: "no pulse" is an arrest, not a denied pulse.
+    ABSENCE_RED_FLAGS = {
+        r'\b(?:is|are|was)\s+not\s+breathing\b|\bnot\s+breathing\b|\b(?:has\s+)?stopped\s+breathing\b': 'Not breathing (respiratory arrest)',
+        r'\bno\s+(?:pulse|heartbeat)\b': 'No pulse/heartbeat',
+        r'\bnot\s+(?:responding|responsive|rousable|waking\s+up)\b': 'Unresponsive / not responding',
+        r'\bbleeding\b[^.]{0,30}\b(?:won[\'\u2019]?t|will\s+not|does\s+not)\s+stop\b': 'Bleeding that will not stop',
+    }
+
     # CRITICAL RED FLAGS - Life-threatening symptoms requiring immediate attention
     CRITICAL_RED_FLAGS = {
         # Cardiovascular emergencies
@@ -342,7 +351,14 @@ class ClinicalRiskAssessmentEngine:
         red_flags = []
         seen = set()
         
-        # Check critical flags first (highest priority).
+        # Absent normal function first: these are matched as-is, negation included.
+        for pattern, description in self.ABSENCE_RED_FLAGS.items():
+            if re.search(pattern, searchable_text, re.IGNORECASE):
+                if description not in seen:
+                    red_flags.append(description)
+                    seen.add(description)
+
+        # Check critical flags next (highest priority).
         # Denied findings ("no chest pain") must never raise a red flag.
         for pattern, description in self.CRITICAL_RED_FLAGS.items():
             if search_unnegated(pattern, searchable_text, re.IGNORECASE):
@@ -469,6 +485,67 @@ class ClinicalRiskAssessmentEngine:
         return unique_scenarios[:15]  # Limit to top 15
 
 
+# Plausibility bounds for an adult. Values outside these are almost always a
+# unit error or a typo, and scoring them silently is worse than refusing them.
+VITAL_RANGES = {
+    "temperature": (80.0, 115.0, "°F"),   # 26.7-46.1 °C
+    "heart_rate": (20.0, 300.0, "bpm"),
+    "spo2": (50.0, 100.0, "%"),
+    "systolic_bp": (40.0, 300.0, "mmHg"),
+}
+
+
+def validate_vitals(temperature: Optional[float] = None,
+                    heart_rate: Optional[float] = None,
+                    spo2: Optional[float] = None,
+                    systolic_bp: Optional[float] = None) -> None:
+    """
+    Reject physiologically impossible vital signs at the boundary.
+
+    Catches unit errors instead of scoring them, e.g. a temperature in Celsius
+    typed into the Fahrenheit field (``39``), an SpO2 given as a fraction
+    (``0.91``), or a heart rate of ``400``.
+
+    Args:
+        temperature: Temperature in Fahrenheit, or None.
+        heart_rate: Heart rate in bpm, or None.
+        spo2: Oxygen saturation percent, or None.
+        systolic_bp: Systolic blood pressure in mmHg, or None.
+
+    Raises:
+        ValueError: If any supplied value is outside ``VITAL_RANGES``, does not
+            look like a plausible Fahrenheit/percent/bpm reading, or (for
+            temperature) is more likely Celsius than Fahrenheit.
+    """
+    values = {
+        "temperature": temperature,
+        "heart_rate": heart_rate,
+        "spo2": spo2,
+        "systolic_bp": systolic_bp,
+    }
+
+    for name, value in values.items():
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{name} must be a number, got {type(value).__name__}")
+        low, high, unit = VITAL_RANGES[name]
+        if low <= value <= high:
+            continue
+        # Friendlier diagnosis for the two most common unit mistakes.
+        if name == "temperature" and 26.0 <= value <= 46.0:
+            raise ValueError(
+                f"temperature {value} looks like Celsius; this tool scores Fahrenheit "
+                f"(convert with value * 9/5 + 32)"
+            )
+        if name == "spo2" and 0.0 < value <= 1.0:
+            raise ValueError(f"spo2 {value} looks like a fraction; pass a percentage (e.g. 91)")
+        raise ValueError(
+            f"{name} {value}{unit} is outside the plausible range "
+            f"({low:g}-{high:g}{unit}); check the value and the unit"
+        )
+
+
 def build_vitals(temperature: Optional[float] = None,
                  heart_rate: Optional[float] = None,
                  spo2: Optional[float] = None,
@@ -488,7 +565,13 @@ def build_vitals(temperature: Optional[float] = None,
 
     Returns:
         Dict suitable for ``assess_clinical_risk(..., additional_vitals)``.
+
+    Raises:
+        ValueError: If a supplied value is physiologically implausible
+            (see ``validate_vitals``).
     """
+    validate_vitals(temperature, heart_rate, spo2, systolic_bp)
+
     vitals: Dict[str, Any] = {}
     if temperature is not None:
         vitals["temperature"] = temperature
@@ -607,6 +690,8 @@ def assess_checklist_symptoms(
         (0-100), ``red_flags``, ``yellow_flags``, ``has_any_symptom`` and
         ``unmeasured_vitals``.
     """
+    validate_vitals(temperature_f, heart_rate, spo2, systolic_bp)
+
     emergency_sym = list(emergency_symptoms or [])
     general = list(general_symptoms or [])
     respiratory = list(respiratory_symptoms or [])

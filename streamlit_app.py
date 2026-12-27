@@ -3,7 +3,9 @@ from datetime import datetime
 import re
 import urllib.parse
 import json
-from medtriage import signup_user, login_user, validate_email
+import html
+
+from medtriage import MIN_PASSWORD_LENGTH, signup_user, login_user, validate_email
 from medical_entity_extractor import extract_medical_entities, validate_extracted_entities
 from clinical_risk_assessment import (
     assess_checklist_symptoms,
@@ -13,6 +15,11 @@ from clinical_risk_assessment import (
 from clinical_triage_router import route_patient
 
 GUEST_LIMIT = 2
+
+
+def escape_html(value):
+    """Escape untrusted text before it goes into an unsafe_allow_html block."""
+    return html.escape(str(value), quote=True)
 
 
 def format_vital(value, unit=""):
@@ -94,22 +101,43 @@ if "reports" not in st.session_state:
 
 if not st.session_state.authenticated and not st.session_state.is_guest:
 
+    # Emergency instructions come BEFORE any account requirement. A patient with
+    # crushing chest pain must never have to create an account to be told to
+    # call an ambulance.
+    st.error("### 🚨 If this is a medical emergency, call now")
+    st.markdown(
+        "<a href='tel:911' style='display:inline-block;padding:0.75rem 1.25rem;margin-right:0.5rem;"
+        "background:#d32f2f;color:white;border-radius:8px;text-decoration:none;font-weight:700;'>"
+        "📞 911 (US/Canada)</a>"
+        "<a href='tel:112' style='display:inline-block;padding:0.75rem 1.25rem;margin-right:0.5rem;"
+        "background:#d32f2f;color:white;border-radius:8px;text-decoration:none;font-weight:700;'>"
+        "📞 112 (EU)</a>"
+        "<a href='tel:108' style='display:inline-block;padding:0.75rem 1.25rem;"
+        "background:#d32f2f;color:white;border-radius:8px;text-decoration:none;font-weight:700;'>"
+        "📞 108 (India)</a>",
+        unsafe_allow_html=True,
+    )
+    st.caption("Chest pain, trouble breathing, fainting, heavy bleeding, one-sided weakness, "
+               "or someone who cannot be woken up: call emergency services, do not wait for this app.")
+
     st.title("🏥 MedTriage Pro+")
     st.markdown("**Medical Symptom Checker & Triage Assistant**")
-    st.caption("Sign in for full access or continue as a guest.")
+    st.caption("No account is needed to run a triage check — sign in only to save reports.")
 
-    col1, col2, col3 = st.columns([1, 1, 1])
+    # Guest access is the primary action: the triage result must not sit behind
+    # a signup wall.
+    if st.button("👤 Continue without an account", type="primary", use_container_width=True):
+        st.session_state.is_guest = True
+        st.session_state.guest_uses = 0
+        st.rerun()
+
+    col1, col2 = st.columns([1, 1])
     with col1:
         if st.button("🔑 Sign In", use_container_width=True):
             st.session_state.auth_page = "login"
     with col2:
         if st.button("📝 Sign Up", use_container_width=True):
             st.session_state.auth_page = "signup"
-    with col3:
-        if st.button("👤 Guest Access", use_container_width=True, type="secondary"):
-            st.session_state.is_guest = True
-            st.session_state.guest_uses = 0
-            st.rerun()
 
     st.divider()
 
@@ -138,7 +166,8 @@ if not st.session_state.authenticated and not st.session_state.is_guest:
         with st.form("signup_form"):
             s_user = st.text_input("Username", help="3–20 characters, letters and numbers only")
             s_email = st.text_input("Email")
-            s_pass = st.text_input("Password", type="password", help="At least 6 characters")
+            s_pass = st.text_input("Password", type="password",
+                                   help=f"At least {MIN_PASSWORD_LENGTH} characters")
             s_confirm = st.text_input("Confirm Password", type="password")
             if st.form_submit_button("Create Account", type="primary", use_container_width=True):
                 errors = []
@@ -154,8 +183,8 @@ if not st.session_state.authenticated and not st.session_state.is_guest:
                     errors.append("Invalid email format.")
                 if not s_pass:
                     errors.append("Password is required.")
-                elif len(s_pass) < 6:
-                    errors.append("Password must be at least 6 characters.")
+                elif len(s_pass) < MIN_PASSWORD_LENGTH:
+                    errors.append(f"Password must be at least {MIN_PASSWORD_LENGTH} characters.")
                 if s_pass != s_confirm:
                     errors.append("Passwords do not match.")
                 if errors:
@@ -442,13 +471,13 @@ with tab_report:
             with col_r:
                 if red_flags:
                     for f in red_flags:
-                        st.markdown(f"- <span class='circle-red'></span> **{f}**", unsafe_allow_html=True)
+                        st.markdown(f"- <span class='circle-red'></span> **{escape_html(f)}**", unsafe_allow_html=True)
                 else:
                     st.caption("No red flags detected.")
             with col_y:
                 if yellow_flags:
                     for f in yellow_flags:
-                        st.markdown(f"- <span class='circle-yellow'></span> {f}", unsafe_allow_html=True)
+                        st.markdown(f"- <span class='circle-yellow'></span> {escape_html(f)}", unsafe_allow_html=True)
                 else:
                     st.caption("No yellow flags detected.")
 
@@ -609,7 +638,7 @@ with tab_report:
                         st.markdown(
                             f"<div style='padding:0.5rem;margin:0.25rem 0;border-left:3px solid {c};"
                             f"background:#fafafa;border-radius:4px;'>"
-                            f"<strong>#{i+1}</strong> {r['time']} — "
+                            f"<strong>#{i+1}</strong> {escape_html(r['time'])} — "
                             f"<span style='color:{c};font-weight:700;'>{r['triage']}</span> | "
                             f"Score: {r['severity']}/100 | Pain: {r['pain']}/10 | {r['symptoms']} symptoms"
                             f"</div>",
@@ -642,7 +671,7 @@ with tab_report:
                     f"<a href='{maps_url}' target='_blank' style='display:block;text-align:center;"
                     f"padding:0.75rem;background:{triage_color};color:white;border-radius:8px;"
                     f"text-decoration:none;font-weight:700;transition:transform 0.2s;'>"
-                    f"🗺️ Find Near {location.split(',')[0]}</a>",
+                    f"🗺️ Find Near {escape_html(location.split(',')[0])}</a>",
                     unsafe_allow_html=True,
                 )
             else:
@@ -951,7 +980,7 @@ with tab_triage:
             st.markdown(f"""
             <div style='padding: 1.5rem; border-radius: 8px; background-color: {tier_color}20; border-left: 4px solid {tier_color}; margin: 1rem 0;'>
                 <h3 style='color: {tier_color}; margin-top: 0;'>{tier_emoji} {tier}</h3>
-                <p style='margin: 0.5rem 0; font-size: 1.1rem;'><strong>{triage_decision['clinical_justification']}</strong></p>
+                <p style='margin: 0.5rem 0; font-size: 1.1rem;'><strong>{escape_html(triage_decision['clinical_justification'])}</strong></p>
             </div>
             """, unsafe_allow_html=True)
             
@@ -1035,7 +1064,7 @@ with tab_triage:
                 f"<a href='{maps_url}' target='_blank' class='pulse-glow' style='display:inline-block;"
                 f"padding:1rem 2rem;background:#d32f2f;color:white;border-radius:8px;"
                 f"text-decoration:none;font-weight:700;font-size:1.2rem;'>"
-                f"📍 Show Emergency Rooms near {loc_clean}</a>",
+                f"📍 Show Emergency Rooms near {escape_html(loc_clean)}</a>",
                 unsafe_allow_html=True,
             )
             st.markdown("""
@@ -1060,7 +1089,7 @@ with tab_triage:
                     f"<a href='https://www.google.com/maps/search/{q_urgent}' target='_blank' "
                     f"style='display:block;text-align:center;padding:1rem;background:#fbc02d;"
                     f"color:#333;border-radius:8px;text-decoration:none;font-weight:700;'>"
-                    f"🏥 Urgent Care near {loc_clean.split(',')[0]}</a>",
+                    f"🏥 Urgent Care near {escape_html(loc_clean.split(',')[0])}</a>",
                     unsafe_allow_html=True,
                 )
             with u2:
@@ -1068,7 +1097,7 @@ with tab_triage:
                     f"<a href='https://www.google.com/maps/search/{q_pcp}' target='_blank' "
                     f"style='display:block;text-align:center;padding:1rem;background:#fff3e0;"
                     f"color:#333;border-radius:8px;text-decoration:none;font-weight:700;'>"
-                    f"👨‍⚕️ PCP near {loc_clean.split(',')[0]}</a>",
+                    f"👨‍⚕️ PCP near {escape_html(loc_clean.split(',')[0])}</a>",
                     unsafe_allow_html=True,
                 )
             st.markdown("""
@@ -1093,7 +1122,7 @@ with tab_triage:
                     f"<a href='https://www.google.com/maps/search/{q_pharm}' target='_blank' "
                     f"style='display:block;text-align:center;padding:1rem;background:#388e3c;"
                     f"color:white;border-radius:8px;text-decoration:none;font-weight:700;'>"
-                    f"💊 Pharmacy near {loc_clean.split(',')[0]}</a>",
+                    f"💊 Pharmacy near {escape_html(loc_clean.split(',')[0])}</a>",
                     unsafe_allow_html=True,
                 )
             with u2:
@@ -1101,7 +1130,7 @@ with tab_triage:
                     f"<a href='https://www.google.com/maps/search/{q_clinic}' target='_blank' "
                     f"style='display:block;text-align:center;padding:1rem;background:#e8f5e9;"
                     f"color:#333;border-radius:8px;text-decoration:none;font-weight:700;'>"
-                    f"🏪 Walk-in Clinic near {loc_clean.split(',')[0]}</a>",
+                    f"🏪 Walk-in Clinic near {escape_html(loc_clean.split(',')[0])}</a>",
                     unsafe_allow_html=True,
                 )
             st.markdown("""
