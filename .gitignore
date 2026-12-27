@@ -21,3 +21,11 @@ mutants/
 
 # Local Streamlit overrides may contain secrets.
 .streamlit/secrets.toml
+
+# Hypothesis example database (generated locally by property tests).
+.hypothesis/
+.mutmut-cache
+
+# Review packet: the workbook is a binary re-generation of the CSVs, so it is
+# not committed; the CSV/Markdown files are (a reviewer needs them in the repo).
+review_packet/*.xlsx

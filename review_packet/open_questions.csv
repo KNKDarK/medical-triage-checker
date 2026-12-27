@@ -1,0 +1,7 @@
+id,question,where_it_is_recorded,why_it_matters
+skin_infection,"Does a skin infection need its own tier, and at what wording (cellulitis, spreading redness, hot swollen area)?",DIVERGENCES.md section 3,"It is currently folded into the generic infection wording, so spreading cellulitis may not escalate."
+fainting_age_cutoff,"Is 60 the right age cut-off for fainting (risk.fainting.elderly), and should younger fainting be URGENT rather than unscored?",DIVERGENCES.md sections 3 and 5,"The rule was set to preserve prior behaviour, not on evidence."
+risk.concerning.006,Should 'altered mental status' stay EMERGENCY rather than merely concerning?,DIVERGENCES.md section 5,It was promoted to keep the retired scorer's behaviour; the promotion itself has not been reviewed.
+pain_8_9_urgent,Is severe pain (8-9/10) URGENT and never EMERGENCY on its own?,DIVERGENCES.md section 5,It is the one deliberate de-escalation carried over from the retired scorer.
+severe_knee_pain,"After narrowing risk.critical.022 to abdominal pain, should severe non-abdominal pain get its own rule? 'Severe knee pain' currently ends UNDETERMINED.",DIVERGENCES.md sections 3 and 5,"UNDETERMINED is not reassurance, but a plausible injury falling through every rule is a coverage gap."
+paediatric_vitals_source,"Which paediatric vital-sign ranges should replace the adult-only thresholds, and by which age bands?",DIVERGENCES.md section 7,age < 18 only warns today: an adult range can flag a normal child and miss an abnormal one.

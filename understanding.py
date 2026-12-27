@@ -26,7 +26,55 @@ __all__ = [
     "entity_signature",
     "paediatric_vitals_warning",
     "PEDIATRIC_VITALS_WARNING",
+    "subject_label",
+    "for_person",
+    "QUESTION_PROMPT",
 ]
+
+#: Wording used when the narrative describes someone else. The tier is the same
+#: either way; only who the advice talks to changes.
+SUBJECT_OTHER = "the person you're describing"
+SUBJECT_PATIENT = "you"
+
+#: Asked whenever the message was a question about a possibility.
+QUESTION_PROMPT = (
+    "You asked a question rather than describing symptoms. Are you (or the person "
+    "you're describing) having any of these right now? If so, answer for what is "
+    "happening now - and if this feels like an emergency, call 112 or 108."
+)
+
+_SECOND_PERSON = (
+    (re.compile(r"\byourself\b", re.IGNORECASE), "themselves"),
+    (re.compile(r"\byour\b", re.IGNORECASE), "their"),
+    (re.compile(r"\byou['\u2019]re\b", re.IGNORECASE), "they're"),
+    (re.compile(r"\byou\b", re.IGNORECASE), "they"),
+)
+
+
+def subject_label(entities: Dict[str, Any]) -> str:
+    """Return "you" or "the person you're describing" for this narrative."""
+    return SUBJECT_OTHER if (entities or {}).get("experiencer") == "other" else SUBJECT_PATIENT
+
+
+def for_person(text: str, entities: Dict[str, Any]) -> str:
+    """
+    Rewrite second-person advice for a third-party narrative.
+
+    "Call 911 if you have chest pain" becomes "Call 911 if they have chest pain"
+    when the narrative is about someone else, so a daughter is not told to lie
+    down herself. The tier and the advice itself are untouched.
+    """
+    if not text or subject_label(entities) == SUBJECT_PATIENT:
+        return text
+    rewritten = text
+    for pattern, replacement in _SECOND_PERSON:
+        def _fix(match, replacement=replacement):
+            word = match.group(0)
+            fixed = replacement
+            return fixed.capitalize() if word[:1].isupper() else fixed
+        rewritten = pattern.sub(_fix, rewritten)
+    return rewritten
+
 
 #: Shown whenever a child's vitals are entered. The thresholds in
 #: ``clinical_risk_assessment`` are adult values, so a child can be flagged for a
@@ -136,14 +184,16 @@ def paediatric_vitals_warning(age: Optional[int],
 
 
 def understanding_summary(entities: Dict[str, Any],
-                          vitals: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                          vitals: Optional[Dict[str, Any]] = None,
+                          vitals_warnings: Iterable[str] = ()) -> Dict[str, Any]:
     """
     Describe what the tool understood, for display.
 
-    Returns a dict with ``findings``, ``denials``, ``timeline``, ``age``,
-    ``sex``, ``conditions``, ``raw_narrative``, ``measured_vitals``,
-    ``unmeasured_vitals`` and ``warning`` - already tidied for reading, but not
-    escaped (the UI escapes on render).
+    Returns a dict with ``findings``, ``denials``, ``history``, ``hypothetical``,
+    ``timeline``, ``age``, ``sex``, ``conditions``, ``raw_narrative``,
+    ``measured_vitals``, ``unmeasured_vitals``, ``vitals_warnings``, ``subject``,
+    ``experiencer``, ``context_tags``, ``question_prompt`` and ``warning`` -
+    already tidied for reading, but not escaped (the UI escapes on render).
     """
     vitals = vitals or {}
     measured = {
@@ -158,11 +208,26 @@ def understanding_summary(entities: Dict[str, Any],
     }
     unmeasured = [label for key, label in labels.items() if key not in measured]
 
+    tags = {
+        tidy(finding): list(values)
+        for finding, values in (entities.get("context_tags") or {}).items()
+        if values
+    }
+    experiencer = entities.get("experiencer") or "patient"
+
     return {
         "raw_narrative": tidy(entities.get("raw_narrative", "")),
         "warning": paediatric_vitals_warning(entities.get("age"), measured),
+        "vitals_warnings": [tidy(str(warning)) for warning in vitals_warnings or []],
         "findings": [tidy(term) for term in entities.get("symptoms_found") or []],
         "denials": [tidy(term) for term in entities.get("negated_symptoms") or []],
+        "history": [tidy(term) for term in entities.get("historical_symptoms") or []],
+        "hypothetical": [tidy(term) for term in entities.get("hypothetical_symptoms") or []],
+        "subject": subject_label(entities),
+        "experiencer": experiencer,
+        "context_tags": tags,
+        "question_prompt": (QUESTION_PROMPT
+                            if entities.get("hypothetical_question") else ""),
         "timeline": tidy(entities.get("timeline_onset", "")),
         "age": entities.get("age"),
         "sex": entities.get("sex"),

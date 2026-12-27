@@ -51,6 +51,8 @@ also_copy = [
 # plus the extraction/risk safety suites that depend on it.
 pytest_add_cli_args_test_selection = [
     "test_negation.py",
+    "test_context.py",
+    "test_free_text_vitals.py",
     "test_safety_regressions.py",
     "test_safety_audit.py",
     "test_medical_entity_extractor.py",

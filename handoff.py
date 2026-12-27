@@ -17,7 +17,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from assessment import Assessment
 from text_normalisation import tidy
-from understanding import paediatric_vitals_warning
+from understanding import paediatric_vitals_warning, subject_label
 
 __all__ = ["build_handoff", "HANDOFF_HEADER"]
 
@@ -47,7 +47,8 @@ def _items(values: Optional[Iterable[str]], empty: str) -> str:
 def build_handoff(entities: Dict[str, Any],
                   vitals: Optional[Dict[str, Any]],
                   assessment: Assessment,
-                  corrected: bool = False) -> str:
+                  corrected: bool = False,
+                  include_tier: bool = True) -> str:
     """
     Render the clinician handoff card.
 
@@ -61,6 +62,10 @@ def build_handoff(entities: Dict[str, Any],
         vitals: Measured vitals; unmeasured values must be absent, not None.
         assessment: The final :class:`assessment.Assessment`.
         corrected: True when the patient edited the extracted findings.
+        include_tier: False in the patient-facing intake mode, where no dynamic
+            tier, score or "safe to wait" wording may be shown. The findings,
+            denials, history, vitals and missing-data list still render, because
+            those are what a clinician needs.
 
     Returns:
         Plain text, ready to copy or download. Never HTML: the UI renders it in
@@ -73,6 +78,10 @@ def build_handoff(entities: Dict[str, Any],
     lines.append(rule)
     lines.append(HANDOFF_HEADER)
     lines.append(rule)
+
+    # Who this is about. A third party changes nothing about the tier, but the
+    # clinician must not read the card as if the patient described themselves.
+    lines.append("SUBJECT: " + subject_label(entities))
 
     age = entities.get("age")
     sex = entities.get("sex")
@@ -98,6 +107,21 @@ def build_handoff(entities: Dict[str, Any],
     lines.append("WHAT I REPORTED (extracted by this tool, then checked by me)")
     lines.append("  Findings: " + _items(entities.get("symptoms_found"), "none recorded"))
     lines.append("  Denied:   " + _items(entities.get("negated_symptoms"), "none recorded"))
+    history = _items(entities.get("historical_symptoms"), "")
+    if history:
+        lines.append("  Past / historical (not scored as current): " + history)
+    hypothetical = _items(entities.get("hypothetical_symptoms"), "")
+    if hypothetical:
+        lines.append("  Only asked about, not reported as happening: " + hypothetical)
+    tags = {
+        tidy(finding): ", ".join(values)
+        for finding, values in (entities.get("context_tags") or {}).items()
+        if values
+    }
+    if tags:
+        lines.append("  Context tags: " + "; ".join(
+            f"{finding} = {values}" for finding, values in sorted(tags.items())
+        ))
     timeline = tidy(entities.get("timeline_onset", ""))
     lines.append("  Timeline: " + (timeline or "not stated"))
     factors = _items(entities.get("aggravating_or_alleviating_factors"), "")
@@ -112,17 +136,23 @@ def build_handoff(entities: Dict[str, Any],
     for key, label, unit in VITAL_DISPLAY:
         lines.append(f"  {label}: {_format_vital(vitals, key, unit)}")
 
+    for warning in getattr(assessment, "vitals_warnings", ()) or ():
+        lines.append("  NOTE: " + warning)
+
     paediatric_warning = paediatric_vitals_warning(entities.get("age"), vitals)
     if paediatric_warning:
         lines.append("")
         lines.append("WARNING - ADULT VITAL RANGES ONLY")
         lines.append("  " + paediatric_warning)
 
-    lines.append("")
-    lines.append(f"THIS TOOL'S TIER: {assessment.tier}")
-    lines.append(f"  Ordinal severity indicator: {assessment.score}/100 (not a validated score)")
-    for flag in assessment.red_flags:
-        lines.append(f"  Red flag: {flag}")
+    if include_tier:
+        lines.append("")
+        lines.append(f"THIS TOOL'S TIER: {assessment.tier}")
+        lines.append(
+            f"  Ordinal severity indicator: {assessment.score}/100 (not a validated score)"
+        )
+        for flag in assessment.red_flags:
+            lines.append(f"  Red flag: {flag}")
     for reason in assessment.reasons:
         if reason.startswith("Red flag:"):
             continue

@@ -14,7 +14,8 @@ import pytest
 
 from assessment import assess_narrative, build_assessment
 from checklist import entities_from_checklist, vitals_from_checklist
-from understanding import correct_entities
+from medical_entity_extractor import extract_medical_entities, extract_vitals
+from understanding import correct_entities, understanding_summary
 
 CASES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cases.yaml")
 VITAL_KEYS = ("temperature_f", "heart_rate", "spo2", "systolic_bp")
@@ -61,6 +62,13 @@ def _run(case):
         raise AssertionError(f"unknown kind {case['kind']!r}")
     except Exception as exc:  # noqa: BLE001 - the expected error is part of the case
         return None, exc
+
+
+def _entities_read(case):
+    """Return the extracted entities for a narrative case, or None."""
+    if case["kind"] != "narrative":
+        return None
+    return extract_medical_entities((case["input"] or {}).get("narrative", ""))
 
 
 def _describe(case, assessment, error, problems):
@@ -114,6 +122,73 @@ def _check(case, assessment, error):
     for flag in expected.get("red_flags_absent", []):
         if flag in assessment.red_flags:
             problems.append(f"red flag {flag!r} must not be raised")
+
+    if "vitals_warnings_include" in expected:
+        read = extract_vitals((case["input"] or {}).get("narrative", ""))
+        for wanted in expected["vitals_warnings_include"]:
+            if not any(wanted in warning for warning in read.warnings):
+                problems.append(
+                    f"vitals warning not raised: {wanted!r} (got {list(read.warnings)})"
+                )
+
+    if "unknown_temperature" in expected:
+        read = extract_vitals((case["input"] or {}).get("narrative", ""))
+        expected_unknown = expected["unknown_temperature"]
+        if (read.unknown_temperature is not None) != expected_unknown:
+            problems.append(
+                f"unknown_temperature: expected {expected_unknown}, "
+                f"got {read.unknown_temperature}"
+            )
+
+    if "subject" in expected:
+        entities = _entities_read(case)
+        actual_subject = understanding_summary(entities or {})["subject"]
+        if actual_subject != expected["subject"]:
+            problems.append(
+                f"subject: expected {expected['subject']!r}, got {actual_subject!r}"
+            )
+
+    if "experiencer" in expected:
+        entities = _entities_read(case)
+        actual_experiencer = (entities or {}).get("experiencer", "patient")
+        if actual_experiencer != expected["experiencer"]:
+            problems.append(
+                f"experiencer: expected {expected['experiencer']!r}, "
+                f"got {actual_experiencer!r}"
+            )
+
+    for bucket, key in (("history_include", "historical_symptoms"),
+                        ("hypothetical_include", "hypothetical_symptoms"),
+                        ("symptoms_include", "symptoms_found"),
+                        ("symptoms_absent", "symptoms_found")):
+        if bucket not in expected:
+            continue
+        entities = _entities_read(case) or {}
+        actual = list(entities.get(key) or [])
+        for wanted in expected[bucket]:
+            present = wanted in actual
+            if bucket.endswith("absent") and present:
+                problems.append(f"{key} must not contain {wanted!r} (got {actual})")
+            elif bucket.endswith("include") and not present:
+                problems.append(f"{key} must contain {wanted!r} (got {actual})")
+
+    if "context_tags_include" in expected:
+        entities = _entities_read(case) or {}
+        tags = {finding: list(values)
+                for finding, values in (entities.get("context_tags") or {}).items()}
+        for finding, wanted_tag in expected["context_tags_include"].items():
+            if wanted_tag not in tags.get(finding, []):
+                problems.append(
+                    f"context tag {wanted_tag!r} missing for {finding!r} (got {tags})"
+                )
+
+    if "question_prompt" in expected:
+        entities = _entities_read(case)
+        prompt = understanding_summary(entities or {})["question_prompt"]
+        if expected["question_prompt"] and not prompt:
+            problems.append("expected the 'is this happening now?' prompt")
+        if not expected["question_prompt"] and prompt:
+            problems.append(f"unexpected question prompt: {prompt!r}")
 
     if "unmeasured_vitals" in expected:
         actual_count = len(assessment.unmeasured_vitals)
