@@ -45,6 +45,207 @@ cases:
     expect: {tier: EMERGENCY}
     tags: [arrest, audit, parity]
 
+
+  # ---------------------------------------------------------------------
+  # Free-text vitals: a number written in prose is a measurement.
+  # ---------------------------------------------------------------------
+  - name: narrative - free text blood pressure
+    kind: narrative
+    input: {narrative: "my BP is 180/110"}
+    expect:
+      unmeasured_vitals: 3
+    tags: [vitals, free-text]
+    note: "The pair is read as a systolic reading, then validated like any other.
+      'dizzy' is not in the symptom phrase list, so it is not claimed here."
+
+  - name: narrative - free text oxygen saturation
+    kind: narrative
+    input: {narrative: "o2 sat 88"}
+    expect:
+      tier: EMERGENCY
+      red_flags_include: ["Critical oxygen level (88%)"]
+    tags: [vitals, free-text, safety]
+
+  - name: narrative - free text temperature in celsius
+    kind: narrative
+    input: {narrative: "temp 39 C and a cough"}
+    expect:
+      symptoms_include: [cough]
+      vitals_warnings_include: []
+    tags: [vitals, free-text]
+    note: "39 C is converted to 102.2 F before the thresholds see it."
+
+  - name: narrative - unitless temperature is refused
+    kind: narrative
+    input: {narrative: "temp 39 and a cough"}
+    expect:
+      unknown_temperature: true
+      vitals_warnings_include: ["no unit"]
+      red_flags_absent: ["Measured temperature >= 103 °F"]
+    tags: [vitals, free-text, safety]
+    note: "Never guessed: 39 is neither 39 C nor 39 F until the patient says so."
+
+  - name: narrative - impossible heart rate
+    kind: narrative
+    input: {narrative: "HR 400 and chest pain"}
+    expect:
+      tier: EMERGENCY
+      vitals_warnings_include: ["couldn't score HR 400"]
+    tags: [vitals, free-text, safety]
+    note: "Refused loudly, still scored on the finding that was real."
+
+  - name: narrative - impossible spo2
+    kind: narrative
+    input: {narrative: "SpO2 150"}
+    expect:
+      vitals_warnings_include: ["couldn't score SpO2 150"]
+    tags: [vitals, free-text, safety]
+
+  - name: narrative - free text vitals in a child
+    kind: narrative
+    input: {narrative: "my 6 year old has chest pain, o2 sat 88"}
+    expect:
+      tier: EMERGENCY
+      red_flags_include: ["Critical oxygen level (88%)"]
+    tags: [vitals, free-text, paediatric]
+
+  # ---------------------------------------------------------------------
+  # ConText: experiencer - someone else, same tier, different wording
+  # ---------------------------------------------------------------------
+  - name: context - my mother has chest pain
+    kind: narrative
+    input: {narrative: "my mother has chest pain"}
+    expect:
+      tier: EMERGENCY
+      subject: "the person you're describing"
+      experiencer: other
+      context_tags_include: {chest pain: family/other}
+    tags: [context, experiencer, safety]
+    note: "A third party never lowers the tier; it only changes who the advice addresses."
+
+  - name: context - my child is not breathing
+    kind: narrative
+    input: {narrative: "my child is not breathing"}
+    expect:
+      tier: EMERGENCY
+      subject: "the person you're describing"
+      red_flags_include: ["Not breathing (respiratory arrest)"]
+    tags: [context, experiencer, arrest, safety]
+
+  - name: context - his chest pain is not yours
+    kind: narrative
+    input: {narrative: "his chest pain started today"}
+    expect:
+      tier: EMERGENCY
+      experiencer: other
+      context_tags_include: {chest pain: family/other}
+    tags: [context, experiencer]
+
+  # ---------------------------------------------------------------------
+  # ConText: temporality - history is reported, not scored as active
+  # ---------------------------------------------------------------------
+  - name: context - seizure as a child is history
+    kind: narrative
+    input: {narrative: "I had a seizure as a child"}
+    expect:
+      tier: UNDETERMINED
+      history_include: [seizure]
+      symptoms_absent: [seizure]
+      red_flags_absent: ["Seizure activity"]
+    tags: [context, temporality, safety]
+    note: "Recorded and shown to the clinician; not an active seizure."
+
+  - name: context - history of chest pain
+    kind: narrative
+    input: {narrative: "history of chest pain"}
+    expect:
+      tier: UNDETERMINED
+      history_include: [chest pain]
+      red_flags_absent: ["Chest pain/pressure (ACS/MI risk)"]
+    tags: [context, temporality]
+
+  - name: context - chest pain 10 minutes ago is current
+    kind: narrative
+    input: {narrative: "chest pain started 10 minutes ago"}
+    expect: {tier: EMERGENCY, symptoms_include: [chest pain]}
+    tags: [context, temporality, safety]
+    note: "The dangerous direction: recent minutes must never be filed as history."
+
+  - name: context - chest pain with a history of asthma is current
+    kind: narrative
+    input: {narrative: "chest pain and history of asthma"}
+    expect: {tier: EMERGENCY, symptoms_include: [chest pain]}
+    tags: [context, temporality, safety]
+
+  # ---------------------------------------------------------------------
+  # ConText: certainty - a question is not a symptom, but is not silence
+  # ---------------------------------------------------------------------
+  - name: context - should I worry about a blood clot
+    kind: narrative
+    input: {narrative: "should I worry about a blood clot?"}
+    expect:
+      tier: UNDETERMINED
+      question_prompt: true
+    tags: [context, certainty]
+    note: "Nothing recognised was asserted, but a question is not reassurance."
+
+  - name: context - could this be a seizure is hypothetical
+    kind: narrative
+    input: {narrative: "could this be a seizure?"}
+    expect:
+      tier: UNDETERMINED
+      hypothetical_include: [seizure]
+      symptoms_absent: [seizure]
+      red_flags_absent: ["Seizure activity"]
+    tags: [context, certainty, safety]
+
+  # ---------------------------------------------------------------------
+  # ConText: mixed clauses - nothing leaks across a clause boundary
+  # ---------------------------------------------------------------------
+  - name: context - dads stroke does not make my chest pain historical
+    kind: narrative
+    input: {narrative: "my dad had a stroke in 2018, and now I have chest pain"}
+    expect:
+      tier: EMERGENCY
+      subject: you
+      symptoms_include: [chest pain]
+    tags: [context, clause-isolation, safety]
+
+  - name: context - mothers history does not hide her chest pain
+    kind: narrative
+    input: {narrative: "my mother had a seizure as a child, now she has chest pain"}
+    expect:
+      tier: EMERGENCY
+      experiencer: other
+      history_include: [seizure]
+      symptoms_include: [chest pain]
+      context_tags_include: {chest pain: family/other}
+    tags: [context, clause-isolation]
+
+  # ---------------------------------------------------------------------
+  # ConText: absent normal function is exempt from every dimension
+  # ---------------------------------------------------------------------
+  - name: context - history of not breathing still escalates
+    kind: narrative
+    input: {narrative: "history of not breathing"}
+    expect: {tier: EMERGENCY}
+    tags: [context, arrest, safety]
+    note: "Cue or no cue, a missing vital function is an emergency."
+
+  - name: context - should I worry about not breathing still escalates
+    kind: narrative
+    input: {narrative: "should I worry about not breathing?"}
+    expect: {tier: EMERGENCY}
+    tags: [context, arrest, safety]
+
+  - name: context - my son isn't breathing
+    kind: narrative
+    input: {narrative: "my son isn't breathing"}
+    expect:
+      tier: EMERGENCY
+      red_flags_include: ["Not breathing (respiratory arrest)"]
+    tags: [context, arrest, safety, experiencer]
+
   # ---------------------------------------------------------------------
   # True denials must never be read as findings.
   # ---------------------------------------------------------------------

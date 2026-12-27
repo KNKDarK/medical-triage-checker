@@ -17,7 +17,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from assessment import Assessment
 from text_normalisation import tidy
-from understanding import paediatric_vitals_warning
+from understanding import paediatric_vitals_warning, subject_label
 
 __all__ = ["build_handoff", "HANDOFF_HEADER"]
 
@@ -74,6 +74,10 @@ def build_handoff(entities: Dict[str, Any],
     lines.append(HANDOFF_HEADER)
     lines.append(rule)
 
+    # Who this is about. A third party changes nothing about the tier, but the
+    # clinician must not read the card as if the patient described themselves.
+    lines.append("SUBJECT: " + subject_label(entities))
+
     age = entities.get("age")
     sex = entities.get("sex")
     if age is not None or sex:
@@ -98,6 +102,21 @@ def build_handoff(entities: Dict[str, Any],
     lines.append("WHAT I REPORTED (extracted by this tool, then checked by me)")
     lines.append("  Findings: " + _items(entities.get("symptoms_found"), "none recorded"))
     lines.append("  Denied:   " + _items(entities.get("negated_symptoms"), "none recorded"))
+    history = _items(entities.get("historical_symptoms"), "")
+    if history:
+        lines.append("  Past / historical (not scored as current): " + history)
+    hypothetical = _items(entities.get("hypothetical_symptoms"), "")
+    if hypothetical:
+        lines.append("  Only asked about, not reported as happening: " + hypothetical)
+    tags = {
+        tidy(finding): ", ".join(values)
+        for finding, values in (entities.get("context_tags") or {}).items()
+        if values
+    }
+    if tags:
+        lines.append("  Context tags: " + "; ".join(
+            f"{finding} = {values}" for finding, values in sorted(tags.items())
+        ))
     timeline = tidy(entities.get("timeline_onset", ""))
     lines.append("  Timeline: " + (timeline or "not stated"))
     factors = _items(entities.get("aggravating_or_alleviating_factors"), "")
@@ -111,6 +130,9 @@ def build_handoff(entities: Dict[str, Any],
     lines.append("MEASURED VITALS (blank means not measured, not normal)")
     for key, label, unit in VITAL_DISPLAY:
         lines.append(f"  {label}: {_format_vital(vitals, key, unit)}")
+
+    for warning in getattr(assessment, "vitals_warnings", ()) or ():
+        lines.append("  NOTE: " + warning)
 
     paediatric_warning = paediatric_vitals_warning(entities.get("age"), vitals)
     if paediatric_warning:

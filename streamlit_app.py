@@ -6,7 +6,11 @@ import json
 import html
 
 from medtriage import MIN_PASSWORD_LENGTH, signup_user, login_user, validate_email
-from medical_entity_extractor import extract_medical_entities, validate_extracted_entities
+from medical_entity_extractor import (
+    extract_medical_entities,
+    extract_vitals,
+    validate_extracted_entities,
+)
 from clinical_risk_assessment import assess_clinical_risk, build_vitals
 from clinical_triage_router import route_patient, tier_rank
 from assessment import DISCLAIMER, build_assessment
@@ -16,6 +20,7 @@ from precautions import return_precautions
 from understanding import (
     correct_entities,
     entity_signature,
+    for_person,
     format_findings,
     understanding_summary,
 )
@@ -31,6 +36,29 @@ def escape_html(value):
 def format_vital(value, unit=""):
     """Render a possibly-unmeasured vital sign without implying a measurement."""
     return "not measured" if value is None else f"{value}{unit}"
+
+
+def force_current_entities(entities):
+    """
+    Move historical and hypothetical findings into the active findings.
+
+    The patient knows their own story: if a tag is wrong ("no, that seizure was
+    last week"), this is how they overturn it before scoring instead of arguing
+    with a card.
+    """
+    merged = dict(entities or {})
+    extra = list(merged.get("historical_symptoms") or []) + list(
+        merged.get("hypothetical_symptoms") or []
+    )
+    if not extra:
+        return merged
+    merged["symptoms_found"] = list(dict.fromkeys(
+        list(merged.get("symptoms_found") or []) + extra
+    ))
+    merged["historical_symptoms"] = []
+    merged["hypothetical_symptoms"] = []
+    merged["context_tags"] = {}
+    return merged
 
 
 def tier_view(assessment):
@@ -540,6 +568,45 @@ with tab_report:
                     + escape_html(", ".join(_understood["unmeasured_vitals"]))
                 )
 
+            for _vitals_warning in _understood["vitals_warnings"]:
+                # A reading that was refused is never dropped in silence.
+                st.warning(escape_html(_vitals_warning))
+
+            if _understood["subject"] != "you":
+                st.info(
+                    "This looks like it is about **someone else**. The advice below is "
+                    "written for the person you're describing, and the tier is the same. "
+                    "If you are the one with symptoms, say so in the box above."
+                )
+
+            if _understood["history"]:
+                st.markdown(
+                    "**Past history** (recorded, not scored as happening now): "
+                    + escape_html(", ".join(_understood["history"]))
+                )
+            if _understood["hypothetical"]:
+                st.markdown(
+                    "**Asked about, not reported as happening**: "
+                    + escape_html(", ".join(_understood["hypothetical"]))
+                )
+            if _understood["context_tags"]:
+                st.caption(
+                    "Tags: " + escape_html("; ".join(
+                        f"{finding} = {', '.join(tags)}"
+                        for finding, tags in sorted(_understood["context_tags"].items())
+                    ))
+                )
+            if _understood["question_prompt"]:
+                st.info(escape_html(_understood["question_prompt"]))
+
+            if _understood["history"] or _understood["hypothetical"]:
+                st.checkbox(
+                    "Treat past or hypothetical mentions as happening right now",
+                    key="force_current",
+                    help="Tick this if the tool misread the timing, e.g. the seizure "
+                         "was this morning, not years ago.",
+                )
+
         # Corrections run before the tier, so what is displayed below is what was
         # scored - there is no second, invisible copy of the findings.
         _entities = correct_entities(
@@ -555,7 +622,12 @@ with tab_report:
             or list(_entities["negated_symptoms"]) != list(_extracted_entities["negated_symptoms"])
             or _entities["timeline_onset"] != _extracted_entities["timeline_onset"]
         )
-        ASSESSMENT = build_assessment(_entities, _vitals)
+        if st.session_state.get("force_current"):
+            _entities = force_current_entities(_entities)
+
+        ASSESSMENT = build_assessment(
+            _entities, _vitals, vitals_warnings=_understood["vitals_warnings"]
+        )
         (
             triage_tier, severity_score, red_flags, reasons,
             missing_data, worst_case, is_emergency, needs_doctor,
@@ -637,7 +709,7 @@ with tab_report:
             st.caption("Every line has a time bound. The emergency list comes from the red-flag "
                        "rules, not from a separate hand-written list.")
             for precaution in return_precautions(triage_tier):
-                st.markdown(f"- {escape_html(precaution)}")
+                st.markdown(f"- {escape_html(for_person(precaution, _entities))}")
 
         st.divider()
 
@@ -1148,9 +1220,28 @@ with tab_triage:
             # Step 1: Extract entities
             with st.spinner("Step 1: Extracting medical entities..."):
                 extracted_ents = extract_medical_entities(narrative_for_triage)
-            
+
+            # Vitals written into the narrative ("bp is 180 over 110", "o2 sat
+            # 88") are read here and merged with the labelled fields. A number the
+            # patient typed wins over the same number in prose, because they
+            # entered it deliberately; anything that cannot be scored is shown
+            # rather than dropped.
+            free_text_read = extract_vitals(narrative_for_triage)
+            if free_text_read.warnings:
+                for warning in free_text_read.warnings:
+                    st.warning(escape_html(warning))
+            if free_text_read.unknown_temperature is not None:
+                st.info(
+                    "Temperature read as "
+                    f"{free_text_read.unknown_temperature:g} with no unit. "
+                    "Enter it in °C or °F above - it is not guessed here."
+                )
+
             # Step 2: Assess risk (only what was actually measured)
             vitals_dict_triage = build_vitals(temp_triage, hr_triage, spo2_triage, sbp_triage)
+            for _key, _value in free_text_read.values.items():
+                if _key not in vitals_dict_triage:
+                    vitals_dict_triage[_key] = _value
             with st.spinner("Step 2: Assessing clinical risk..."):
                 risk_assessment = assess_clinical_risk(extracted_ents, vitals_dict_triage)
             

@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Any
 from dataclasses import dataclass, asdict, field, replace
 
 from medical_entity_extractor import validate_extracted_entities
-from negation import search_unnegated
+from negation import search_asserted
 from rules import Rule, _flag_rules
 from text_normalisation import normalise
 
@@ -95,10 +95,18 @@ class ClinicalRiskAssessmentEngine:
 
     # ABSENT NORMAL FUNCTION - matched *without* negation filtering, because the
     # denial is the finding: "no pulse" is an arrest, not a denied pulse.
+    # The contracted forms ("isn't breathing", "isn't waking up") are what people
+    # actually type, and a missed arrest is the worst failure this table can have,
+    # so they are spelled out rather than left to the auxiliary-verb rule.
     ABSENCE_RED_FLAGS = _flag_rules({
-        r'\b(?:is|are|was)\s+not\s+breathing\b|\bnot\s+breathing\b|\b(?:has\s+)?stopped\s+breathing\b': 'Not breathing (respiratory arrest)',
-        r'\bno\s+(?:pulse|heartbeat)\b': 'No pulse/heartbeat',
-        r'\bnot\s+(?:responding|responsive|rousable|waking\s+up)\b': 'Unresponsive / not responding',
+        r'\bnot\s+breathing\b'
+        r"|\b(?:isn['\u2019]t|aren['\u2019]t|wasn['\u2019]t)\s+breathing\b"
+        r'|\b(?:has\s+)?stopped\s+breathing\b': 'Not breathing (respiratory arrest)',
+        r'\bno\s+(?:pulse|heartbeat)\b'
+        r'|\b(?:has|have|had)\s+no\s+(?:pulse|heartbeat)\b': 'No pulse/heartbeat',
+        r'\bnot\s+(?:responding|responsive|rousable|waking\s+up)\b'
+        r"|\b(?:isn['\u2019]t|aren['\u2019]t|wasn['\u2019]t)\s+"
+        r'(?:responding|responsive|rousable|waking\s+up)\b': 'Unresponsive / not responding',
         r'\bbleeding\b[^.]{0,30}\b(?:won[\'\u2019]?t|will\s+not|does\s+not)\s+stop\b': 'Bleeding that will not stop',
     }, prefix="risk.absence", tier="EMERGENCY")
 
@@ -444,14 +452,14 @@ class ClinicalRiskAssessmentEngine:
         # Check critical flags next (highest priority).
         # Denied findings ("no chest pain") must never raise a red flag.
         for rule in self.CRITICAL_RED_FLAGS.values():
-            if any(search_unnegated(p, searchable_text, re.IGNORECASE) for p in rule.patterns):
+            if any(search_asserted(p, searchable_text, re.IGNORECASE) for p in rule.patterns):
                 if rule.description not in seen:
                     red_flags.append(rule.description)
                     seen.add(rule.description)
 
         # Then check concerning flags
         for rule in self.CONCERNING_FLAGS.values():
-            if any(search_unnegated(p, searchable_text, re.IGNORECASE) for p in rule.patterns):
+            if any(search_asserted(p, searchable_text, re.IGNORECASE) for p in rule.patterns):
                 if rule.description not in seen:
                     red_flags.append(rule.description)
                     seen.add(rule.description)
@@ -474,7 +482,7 @@ class ClinicalRiskAssessmentEngine:
         for rule in self.CONTEXT_RED_FLAGS.values():
             if "age 60" in rule.description and age < 60:
                 continue
-            if any(search_unnegated(p, searchable_text, re.IGNORECASE) for p in rule.patterns):
+            if any(search_asserted(p, searchable_text, re.IGNORECASE) for p in rule.patterns):
                 flags.append(rule.description)
         return flags
 
@@ -530,7 +538,7 @@ class ClinicalRiskAssessmentEngine:
             trigger_pattern = gap_info['trigger_symptoms']
             
             # Check if this gap category applies (ignoring denied symptoms)
-            if search_unnegated(trigger_pattern, searchable_text, re.IGNORECASE):
+            if search_asserted(trigger_pattern, searchable_text, re.IGNORECASE):
                 # Check which required data points are missing
                 for required_point in gap_info['required']:
                     if not self._is_data_present(required_point, extracted_entities, additional_vitals, searchable_text):

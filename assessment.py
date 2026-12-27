@@ -73,6 +73,11 @@ class Assessment:
     #: clinician will want it".
     unmeasured_vitals: Tuple[str, ...] = ()
 
+    #: Free-text readings this tool refused to score ("HR 400"), and a
+    #: temperature given without a unit. Shown verbatim to the patient: a value
+    #: that was read but not scored must never disappear.
+    vitals_warnings: Tuple[str, ...] = ()
+
     def to_dict(self) -> Dict[str, Any]:
         """Return a plain dict (tuples become lists) for JSON/export."""
         data = asdict(self)
@@ -166,6 +171,12 @@ def _reasons(entities: Dict[str, Any], vitals: Dict[str, Any],
     for symptom in entities.get("negated_symptoms", []):
         reasons.append(f"Denied: {symptom}")
 
+    for symptom in entities.get("historical_symptoms", []):
+        reasons.append(f"Past history, not a current finding: {symptom}")
+
+    for symptom in entities.get("hypothetical_symptoms", []):
+        reasons.append(f"Asked about, not reported as happening: {symptom}")
+
     for condition in entities.get("risk_factors", []):
         reasons.append(f"Recorded pre-existing condition: {condition}")
 
@@ -181,7 +192,8 @@ def _reasons(entities: Dict[str, Any], vitals: Dict[str, Any],
 
 
 def build_assessment(entities: Dict[str, Any],
-                     vitals: Optional[Dict[str, Any]] = None) -> Assessment:
+                     vitals: Optional[Dict[str, Any]] = None,
+                     vitals_warnings: Sequence[str] = ()) -> Assessment:
     """
     Run the shared engine over canonical entities and measured vitals.
 
@@ -191,6 +203,9 @@ def build_assessment(entities: Dict[str, Any],
         vitals: Measured vitals from ``build_vitals`` (omit what was not
             measured). Values are validated here, so an implausible reading
             raises instead of being scored.
+        vitals_warnings: Notes from free-text parsing (``extract_vitals``) about
+            readings that were refused or left unitless. Carried through to the
+            patient and the handoff; never a reason to stop.
 
     Returns:
         A frozen :class:`Assessment`.
@@ -220,6 +235,19 @@ def build_assessment(entities: Dict[str, Any],
     red_flags = tuple(risk.get("red_flags_present", ()))
     missing = list(risk.get("critical_missing_data_points", ()))
     worst_case = tuple(risk.get("worst_case_scenarios_to_exclude", ()))
+
+    warnings = tuple(dict.fromkeys(str(w) for w in vitals_warnings if str(w).strip()))
+
+    # A question is not silence: say what is missing instead of implying nothing
+    # is wrong. Hypothetical mentions never score, so the clinician needs to know
+    # they were asked about.
+    if entities.get("hypothetical_question") and not entities.get("symptoms_found"):
+        missing.append(
+            "the message was a question, not a description of symptoms - "
+            "confirm what is actually happening right now"
+        )
+    for symptom in entities.get("hypothetical_symptoms", []):
+        missing.append(f"asked about {symptom} - not confirmed as happening")
 
     measured = {
         "temperature": vitals.get("temperature"),
@@ -255,6 +283,7 @@ def build_assessment(entities: Dict[str, Any],
             worst_case=(),
             ruleset_version=ruleset_version(),
             unmeasured_vitals=unmeasured,
+            vitals_warnings=warnings,
         )
 
     return Assessment(
@@ -266,12 +295,37 @@ def build_assessment(entities: Dict[str, Any],
         worst_case=worst_case,
         ruleset_version=ruleset_version(),
         unmeasured_vitals=unmeasured,
+        vitals_warnings=warnings,
     )
 
 
 def assess_narrative(narrative: str,
                      vitals: Optional[Dict[str, Any]] = None) -> Assessment:
-    """Convenience: free text in, :class:`Assessment` out."""
-    from medical_entity_extractor import extract_medical_entities
+    """
+    Convenience: free text in, :class:`Assessment` out.
 
-    return build_assessment(extract_medical_entities(narrative), vitals)
+    Vital signs typed into the narrative ("bp is 180 over 110", "o2 sat 88") are
+    read with ``extract_vitals`` and merged in, so a number the patient wrote is
+    never ignored just because it arrived as text. Explicitly passed ``vitals``
+    win over the narrative, because those came from a labelled field.
+
+    Args:
+        narrative: Raw patient text.
+        vitals: Vitals measured elsewhere (checklist); optional.
+
+    Returns:
+        A frozen :class:`Assessment` with ``vitals_warnings`` carrying anything
+        that could not be scored.
+    """
+    from medical_entity_extractor import extract_medical_entities, extract_vitals
+
+    read = extract_vitals(narrative)
+    merged: Dict[str, Any] = dict(read.values)
+    merged.update({key: value for key, value in (vitals or {}).items()
+                   if value is not None and str(value).strip() != ""})
+
+    return build_assessment(
+        extract_medical_entities(narrative),
+        merged,
+        vitals_warnings=read.warnings,
+    )

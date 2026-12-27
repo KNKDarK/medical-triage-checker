@@ -22,7 +22,7 @@ import re
 from typing import Dict, List, Optional, Any
 from dataclasses import dataclass, asdict, field
 
-from negation import search_unnegated
+from negation import search_asserted
 from medical_entity_extractor import validate_extracted_entities
 from clinical_risk_assessment import ClinicalRiskAssessmentEngine, validate_risk_assessment
 from rules import Rule, _criteria_rules
@@ -580,7 +580,7 @@ class ClinicalTriageRouter:
                 pattern = r'\b' + re.escape(pattern_text.lower()) + r'\b'
                 matched = (re.search(pattern, searchable_text)
                            if rule.ignore_negation
-                           else search_unnegated(pattern, searchable_text))
+                           else search_asserted(pattern, searchable_text))
                 if not matched:
                     continue
 
@@ -656,7 +656,7 @@ class ClinicalTriageRouter:
                 continue
             alternation = '|'.join(re.escape(term.lower()) for term in terms)
             pattern = r'\b(?:' + alternation + r')\b'
-            if search_unnegated(pattern, searchable_text):
+            if search_asserted(pattern, searchable_text):
                 return True
         return False
 

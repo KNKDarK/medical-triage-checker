@@ -263,3 +263,65 @@ list of ability/cognition verbs ("could not sleep", "not able to walk") whose
 clause is treated as asserted, or a proper ConText-style negation with a
 finding-level cue scope.
 
+
+## 7. Free-text vitals and ConText: implemented, not clinically verified
+
+Both features are in the tree and covered by tests, and neither is evidence.
+Every rule behind them still carries `source: null`, `reviewer: null`,
+`verified: false`; no threshold, cue list or wording template in this section has
+been read by a clinician.
+
+**What is implemented.**
+
+* Free-text vitals: `"bp is 180 over 110"`, `"pulse is 45"`, `"o2 sat 88"`,
+  `"temp 39"`, `"fever 102"`, `"39.4 C"` are parsed in
+  `medical_entity_extractor.py` and fed through the *existing* `build_vitals()` /
+  `validate_vitals()`, so free text gets the same plausibility checks as the
+  checklist - there is no second copy of the thresholds.
+* A **unitless temperature is never guessed**. `"temp 39"` comes back in
+  `VitalsRead.unknown_temperature` with a warning, so it cannot be scored as
+  39 °C (hypothermia) or as 39 °F; the UI asks for °C or °F instead.
+* An implausible free-text value does not crash and is not dropped: it becomes a
+  warning in "Here's what I understood" and in the handoff
+  (`"couldn't score HR 400 — please double-check the value and the unit"`).
+* The paediatric guardrail survives both doors: for `age < 18` the adult-range
+  warning is raised whether the numbers came from the checklist or from prose.
+* ConText in `negation.py`: `experiencer` (`patient` / `other`), `temporality`
+  (`current` / `historical`), `certainty` (`affirmed` / `hypothetical`),
+  clause-bounded, with recent time beating distant history and the
+  absent-normal-function table matched with context and negation ignored.
+* Tags are shown to the patient, and a "Treat past or hypothetical mentions as
+  happening right now" checkbox lets them overturn a wrong tag before scoring.
+
+**Open, and deliberately not guessed.**
+
+1. **Paediatric vital ranges.** `age < 18` only *warns* that adult ranges are
+   applied. Real thresholds vary by age band (neonate, infant, toddler, school
+   age): a 3-year-old with HR 130 is normal and an adult range calls it
+   tachycardic. Age-banded tables need a named source and a reviewer.
+2. **Age, sex and onset routing.** Nothing in the rules routes on age except the
+   fainting rule, and nothing routes on sex or onset at all. `temporality =
+   "historical"` is recorded and shown, but it never changes a score; the
+   clinician, not the engine, decides what the history means.
+3. **Cue vocabularies.** `_OTHER_PERSON`, `_HISTORICAL_LEADING`,
+   `_HISTORICAL_TIME`, `_RECENT` and `_HYPOTHETICAL` are hand-written English
+   lists. They miss dialect, idiom and non-English input, and nobody has reviewed
+   the terms for fairness.
+4. **Documented blind spots.**
+   * `"stroke"`, `"heart attack"` and `"dizzy"` are not symptom keywords, so
+     `"past stroke"` and `"history of heart attack 5 years ago"` produce no
+     finding at all - free text can only reason about the 52 phrases the
+     extractor knows. Both phrasings currently stay below EMERGENCY only because
+     `"heart attack"` and `"stroke"` are matched by separate red-flag patterns
+     for the *acute* wording.
+   * A bare `he`/`she`/`they` counts as another person only when an earlier
+     clause introduced someone; `"she has chest pain"` as the first clause is read
+     as the patient. The tier is unaffected; only the wording is wrong.
+   * A bare `"past"` is not a history cue, because `"for the past 2 hours"` is an
+     active complaint. Only `"history of"`, `"previous(ly)"` and time expressions
+     mark history, so `"past chest pain"` is (safely) read as current.
+   * `"could not sleep because of chest pain"` is still negated (§6 Finding B).
+   * Free-text vitals are read one mention per measurement: a narrative that
+     mentions a temperature twice uses the first.
+5. **The flag list itself.** `pain 8-9/10 -> URGENT` remains the one deliberate
+   de-escalation recorded in section 5, and it now also applies to free text.

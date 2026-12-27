@@ -17,10 +17,18 @@ downstream risk/triage code never treats "no chest pain" as chest pain.
 
 import re
 import json
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, List, Match, Optional, Any, Tuple
 from dataclasses import dataclass, asdict
 
-from negation import is_negated
+from negation import (
+    TAG_HYPOTHETICAL,
+    TAG_OTHER,
+    TAG_PAST,
+    context,
+    document_experiencer,
+    is_negated,
+    looks_hypothetical,
+)
 from text_normalisation import normalise, tidy
 
 
@@ -43,6 +51,18 @@ class MedicalEntity:
     #: ``symptoms_found``; the original wording must survive so the clinician
     #: handoff can show what was actually said. Never matched against rules.
     raw_narrative: str = ""
+    #: Findings recorded as history ("I had a seizure as a child"). Shown and
+    #: handed off, never scored as an active emergency.
+    historical_symptoms: List[str] = None
+    #: Findings that were asked about rather than reported ("could this be a
+    #: stroke?"). Never scored, but never silent either.
+    hypothetical_symptoms: List[str] = None
+    #: Non-default ConText tags per finding, e.g. ``{"chest pain": ["family/other"]}``.
+    context_tags: Dict[str, List[str]] = None
+    #: "patient" or "other" - who the advice should be addressed to.
+    experiencer: str = "patient"
+    #: True when the message was a question about a possibility.
+    hypothetical_question: bool = False
 
     def __post_init__(self):
         if self.symptoms_found is None:
@@ -53,6 +73,12 @@ class MedicalEntity:
             self.negated_symptoms = []
         if self.risk_factors is None:
             self.risk_factors = []
+        if self.historical_symptoms is None:
+            self.historical_symptoms = []
+        if self.hypothetical_symptoms is None:
+            self.hypothetical_symptoms = []
+        if self.context_tags is None:
+            self.context_tags = {}
 
     def to_json(self) -> str:
         """Convert to JSON string."""
@@ -199,8 +225,14 @@ class MedicalEntityExtractor:
         Returns:
             MedicalEntity object with extracted information
         """
-        narrative_lower = normalise(narrative)
-        
+        # normalise() collapses whitespace, newlines included - but a newline is a
+        # clause boundary for negation and ConText, so it is re-inserted as one
+        # before matching. Without this, "no chest pain\nchest pain" denied both
+        # mentions and "as a child\nfever" filed a live fever as history.
+        narrative_lower = " . ".join(
+            normalise(line) for line in str(narrative or "").splitlines() if line.strip()
+        )
+
         entity = MedicalEntity()
 
         # Keep the words the patient actually used. Corrections edit
@@ -219,8 +251,30 @@ class MedicalEntityExtractor:
         # quotes/whitespace tidied so it does not look corrupted.
         entity.chief_complaint = self._extract_chief_complaint(tidy(narrative))
         
-        # Extract symptoms (asserted vs explicitly denied)
-        entity.symptoms_found, entity.negated_symptoms = self._split_symptoms(narrative_lower)
+        # Extract symptoms, split by negation and by ConText
+        (entity.symptoms_found, entity.negated_symptoms, entity.historical_symptoms,
+         entity.hypothetical_symptoms, entity.context_tags) = self._split_symptoms(narrative_lower)
+
+        # Who the advice should be addressed to. Findings decide first: if any
+        # scored finding is the typist's own ("my dad had a stroke in 2018, and
+        # now I have chest pain"), the advice is about "you". Only when every
+        # scored finding belongs to someone else - or when nothing was scored at
+        # all, as with "my child is not breathing" - is it about that person.
+        other_findings = {
+            finding for finding, tags in entity.context_tags.items()
+            if TAG_OTHER in tags
+        }
+        own_findings = [
+            finding for finding in entity.symptoms_found
+            if finding not in other_findings
+        ]
+        if own_findings:
+            entity.experiencer = "patient"
+        elif other_findings:
+            entity.experiencer = "other"
+        else:
+            entity.experiencer = document_experiencer(narrative_lower)
+        entity.hypothetical_question = looks_hypothetical(narrative_lower)
         
         # Extract timeline/onset
         entity.timeline_onset = self._extract_timeline(narrative_lower)
@@ -294,34 +348,63 @@ class MedicalEntityExtractor:
         return ""
 
     def _extract_symptoms(self, text: str) -> List[str]:
-        """Extract all asserted (non-negated) symptoms."""
-        asserted, _ = self._split_symptoms(text)
+        """Extract all asserted (non-negated, current) symptoms."""
+        asserted, _, _, _, _ = self._split_symptoms(text)
         return asserted
 
-    def _split_symptoms(self, text: str) -> Tuple[List[str], List[str]]:
+    def _split_symptoms(self, text: str) -> Tuple[List[str], List[str], List[str],
+                                                  List[str], Dict[str, List[str]]]:
         """
-        Split symptom mentions into asserted and denied.
+        Split symptom mentions into active, denied, historical and hypothetical.
 
-        A mention is denied when it falls inside a negation scope, e.g.
-        "no chest pain", "denies fever", "without nausea".
+        A mention is denied when it falls inside a negation scope ("no chest
+        pain"), historical when a time expression makes it past ("a seizure as a
+        child", "history of stroke"), and hypothetical when it is asked about
+        rather than reported ("could this be a stroke?").
+
+        Precedence is denial > historical > hypothetical > active, so one mention
+        lands in exactly one bucket and a finding is never both active and denied.
 
         Returns:
-            (asserted_symptoms, negated_symptoms), both sorted and de-duplicated.
+            ``(active, denied, historical, hypothetical, tags)`` - the four lists
+            sorted and de-duplicated, and ``tags`` mapping a finding to its
+            non-default ConText tags (``family/other``, ``past``,
+            ``hypothetical``).
         """
-        asserted = set()
-        negated = set()
+        active: set = set()
+        denied: set = set()
+        historical: set = set()
+        hypothetical: set = set()
+        tags: Dict[str, List[str]] = {}
 
         for pattern, normalized in self.symptom_patterns.items():
             for match in pattern.finditer(text):
+                found = context(text, match.start(), match.end())
                 if is_negated(text, match.start(), match.end()):
-                    negated.add(normalized)
+                    denied.add(normalized)
+                elif found.temporality == "historical":
+                    historical.add(normalized)
+                elif found.certainty == "hypothetical":
+                    hypothetical.add(normalized)
                 else:
-                    asserted.add(normalized)
+                    active.add(normalized)
+
+                found_tags = tags.setdefault(normalized, [])
+                for tag in found.tags():
+                    if tag not in found_tags:
+                        found_tags.append(tag)
 
         # A symptom that is both asserted and denied somewhere in the narrative
-        # is treated as asserted: never silently drop a reported symptom.
-        negated -= asserted
-        return sorted(asserted), sorted(negated)
+        # is treated as asserted: never silently drop a reported symptom. The
+        # same holds for a finding that is active in one clause and historical in
+        # another - active wins.
+        denied -= active | historical | hypothetical
+        historical -= active
+        hypothetical -= active | historical
+
+        tags = {finding: sorted(values) for finding, values in tags.items() if values}
+        return (sorted(active), sorted(denied), sorted(historical),
+                sorted(hypothetical), tags)
 
     def _extract_timeline(self, text: str) -> str:
         """Extract timeline/onset information."""
@@ -385,9 +468,231 @@ ENTITY_LIST_FIELDS = (
     "aggravating_or_alleviating_factors",
     "negated_symptoms",
     "risk_factors",
+    "historical_symptoms",
+    "hypothetical_symptoms",
 )
 
 ENTITY_TEXT_FIELDS = ("chief_complaint", "timeline_onset", "raw_narrative")
+
+#: Accepted values for the non-default ConText tags a finding may carry.
+TAG_VALUES = frozenset({TAG_OTHER, TAG_PAST, TAG_HYPOTHETICAL})
+
+#: Accepted values for ``MedicalEntity.experiencer``.
+EXPERIENCER_VALUES = frozenset({"patient", "other"})
+
+
+# ---------------------------------------------------------------------------
+# Free-text vitals: "bp is 180 over 110", "o2 sat 88", "temp 39"
+# ---------------------------------------------------------------------------
+
+#: Measurements this module can read out of a narrative.
+FREE_TEXT_VITALS = ("temperature", "heart_rate", "spo2", "systolic_bp")
+
+#: Short labels used in the patient-facing warnings.
+VITAL_LABELS = {
+    "temperature": "temperature",
+    "heart_rate": "HR",
+    "spo2": "SpO2",
+    "systolic_bp": "SBP",
+}
+
+_TEMP_PATTERN = re.compile(
+    r"\b(?:temp(?:erature)?|fever)\b[^\d\n]{0,12}(?P<value>\d{2,3}(?:\.\d+)?)"
+    r"\s*(?P<unit>°\s*[cf]|degrees?\s*[cf]|deg(?:rees?)?\s*(?:celsius|centigrade|fahrenheit)"
+    r"|(?:celsius|centigrade|fahrenheit)|\b[cf]\b)?",
+    re.IGNORECASE,
+)
+
+_BP_PATTERN = re.compile(
+    r"\b(?:bp|b/p|blood\s+pressure)\b[^\d\n]{0,12}"
+    r"(?P<sbp>\d{2,3})\s*(?:/|\bover\b|\bby\b)\s*(?P<dbp>\d{2,3})"
+    r"|(?P<sbp2>\d{2,3})\s*/\s*(?P<dbp2>\d{2,3})",
+    re.IGNORECASE,
+)
+
+#: A bare systolic reading ("sbp 400", "systolic was 85") with no diastolic.
+_SBP_PATTERN = re.compile(
+    r"\b(?:sbp|systolic(?:\s+(?:bp|pressure|blood\s+pressure))?)\b[^\d\n]{0,12}"
+    r"(?P<value>\d{2,3})",
+    re.IGNORECASE,
+)
+
+#: A bare "39.4 °C" / "102°F" with no label at all. The degree sign makes this
+#: unambiguous, so it is accepted even when the value is implausible (that is a
+#: real typo worth warning about).
+_BARE_TEMP_PATTERN = re.compile(
+    r"\b(?P<value>\d{2,3}(?:\.\d+)?)\s*°\s*(?P<unit>[cf])\b",
+    re.IGNORECASE,
+)
+
+#: A bare "39.4 C" / "102 F" without even a degree sign. Ambiguous ("68 F" is
+#: someone's age and sex), so it is only read when the number is plausible as a
+#: temperature in the unit it names.
+_BARE_TEMP_LETTER_PATTERN = re.compile(
+    r"\b(?P<value>\d{2,3}(?:\.\d+)?)\s*(?P<unit>[cf])\b",
+    re.IGNORECASE,
+)
+
+#: Plausible ranges used to disambiguate a bare letter-unit temperature.
+_TEMPERATURE_PLAUSIBLE = {
+    "c": (26.0, 46.0),
+    "f": (80.0, 115.0),
+}
+
+
+def _bare_temperature(text: str) -> Optional[Match[str]]:
+    """Return the first unambiguous bare temperature mention in ``text``."""
+    match = _BARE_TEMP_PATTERN.search(text)
+    if match:
+        return match
+    for candidate in _BARE_TEMP_LETTER_PATTERN.finditer(text):
+        low, high = _TEMPERATURE_PLAUSIBLE[candidate.group("unit").lower()]
+        if low <= float(candidate.group("value")) <= high:
+            return candidate
+    return None
+
+_HR_PATTERN = re.compile(
+    r"\b(?:hr|heart\s+rate|heart\s+beat|pulse(?:\s+rate)?)\b[^\d\n]{0,12}"
+    r"(?P<value>\d{2,3})\s*(?:bpm|beats?)?",
+    re.IGNORECASE,
+)
+
+_SPO2_PATTERN = re.compile(
+    r"\b(?:spo2|sp02|o2\s+sat(?:uration)?|oxygen\s+sat(?:uration)?|oxygen|sats?)\b"
+    r"[^\d\n]{0,12}(?P<value>\d{2,3})\s*%?",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class VitalsRead:
+    """What was read out of a narrative, plus what could not be scored."""
+
+    #: Engine-ready values: only what passed ``build_vitals``.
+    values: Dict[str, Any] = None
+    #: Patient-facing notes for anything refused (never silently dropped).
+    warnings: List[str] = None
+    #: A temperature given without a unit. Never guessed into °C or °F.
+    unknown_temperature: Optional[float] = None
+    #: The words each value came from, for display.
+    raw: Dict[str, str] = None
+
+    def __post_init__(self):
+        if self.values is None:
+            self.values = {}
+        if self.warnings is None:
+            self.warnings = []
+        if self.raw is None:
+            self.raw = {}
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Return a plain dict for JSON/export."""
+        return {
+            "values": dict(self.values),
+            "warnings": list(self.warnings),
+            "unknown_temperature": self.unknown_temperature,
+            "raw": dict(self.raw),
+        }
+
+
+def _celsius_to_fahrenheit(value: float) -> float:
+    return round(value * 9.0 / 5.0 + 32.0, 1)
+
+
+def _temperature_from(value: float, unit: Optional[str]) -> Tuple[Optional[float], Optional[str]]:
+    """
+    Turn a temperature mention into Fahrenheit, refusing to guess a unit.
+
+    Returns:
+        ``(fahrenheit, warning)``. ``fahrenheit`` is None when the unit is
+        missing, and the warning asks the patient for it.
+    """
+    if unit is None:
+        return None, (
+            f"temperature {value:g} has no unit - say °C or °F and it will be scored. "
+            "It is not guessed, because 39 °C and 39 °F are different emergencies"
+        )
+    cleaned = unit.lower().replace(" ", "")
+    if cleaned.startswith("°"):
+        cleaned = cleaned[1:]
+    if cleaned in ("c", "centigrade", "celsius", "degc", "degreec", "degreesc",
+                   "degcelsius", "degreescelsius"):
+        return _celsius_to_fahrenheit(value), None
+    return float(value), None
+
+
+def extract_vitals(narrative: str) -> VitalsRead:
+    """
+    Read vital signs out of free text.
+
+    Deterministic and narrow: a value is only accepted when it sits next to a
+    label ("bp", "pulse", "o2 sat", "temp") or in the ``180/110`` shape, and only
+    after ``build_vitals`` has accepted it, so free text gets the same
+    plausibility checks as the checklist. Nothing is guessed:
+
+    * a temperature without a unit is returned in ``unknown_temperature`` with a
+      warning instead of being scored as °C or °F;
+    * an implausible value ("HR 400") is refused with a warning naming it, not
+      dropped silently and not passed to the engine.
+
+    Args:
+        narrative: Raw patient text.
+
+    Returns:
+        A :class:`VitalsRead` with accepted ``values``, patient-facing
+        ``warnings``, ``unknown_temperature`` and the ``raw`` wording.
+    """
+    from clinical_risk_assessment import build_vitals
+
+    text = str(narrative or "")
+    read = VitalsRead()
+
+    def accept(name: str, value: Optional[float], wording: str) -> None:
+        """Score one value if the engine accepts it; warn (never drop) if not."""
+        if value is None:
+            return
+        # 180.0 reads worse than 180 on a handoff card, so whole numbers stay ints.
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        try:
+            built = build_vitals(**{name: value})
+        except (TypeError, ValueError) as exc:
+            read.warnings.append(
+                f"couldn't score {VITAL_LABELS[name]} {value:g} \u2014 please double-check "
+                f"the value and the unit ({exc})"
+            )
+            return
+        read.values.update(built)
+        read.raw[name] = wording.strip()
+
+    match = _TEMP_PATTERN.search(text) or _bare_temperature(text)
+    if match:
+        value = float(match.group("value"))
+        fahrenheit, warning = _temperature_from(value, match.group("unit"))
+        if warning:
+            read.unknown_temperature = value
+            read.warnings.append(warning)
+        else:
+            accept("temperature", fahrenheit, match.group(0))
+
+    match = _BP_PATTERN.search(text)
+    if match:
+        systolic = int(match.group("sbp") or match.group("sbp2"))
+        accept("systolic_bp", systolic, match.group(0))
+    else:
+        match = _SBP_PATTERN.search(text)
+        if match:
+            accept("systolic_bp", float(match.group("value")), match.group(0))
+
+    match = _HR_PATTERN.search(text)
+    if match:
+        accept("heart_rate", float(match.group("value")), match.group(0))
+
+    match = _SPO2_PATTERN.search(text)
+    if match:
+        accept("spo2", float(match.group("value")), match.group(0))
+
+    return read
 
 
 def validate_extracted_entities(extracted_entities: Dict[str, Any],
@@ -467,6 +772,53 @@ def validate_extracted_entities(extracted_entities: Dict[str, Any],
         if not 0 <= age <= 150:
             raise ValueError(f"{source}['age'] must be between 0 and 150, got {age}")
     normalised["age"] = age
+
+    tags = extracted_entities.get("context_tags") or {}
+    if not isinstance(tags, dict):
+        raise TypeError(
+            f"{source}['context_tags'] must be a dict of lists, got {type(tags).__name__}"
+        )
+    clean_tags: Dict[str, List[str]] = {}
+    for finding, values in tags.items():
+        if not isinstance(finding, str) or not finding.strip():
+            raise TypeError(f"{source}['context_tags'] keys must be non-empty strings")
+        if isinstance(values, str) or not isinstance(values, (list, tuple)):
+            raise TypeError(
+                f"{source}['context_tags'][{finding!r}] must be a list of tags"
+            )
+        for tag in values:
+            if tag not in TAG_VALUES:
+                raise ValueError(
+                    f"{source}['context_tags'][{finding!r}] has unknown tag {tag!r}; "
+                    f"known tags are {sorted(TAG_VALUES)}"
+                )
+        clean_tags[finding.strip()] = [str(tag) for tag in values]
+    normalised["context_tags"] = clean_tags
+
+    experiencer = extracted_entities.get("experiencer", "patient")
+    if experiencer is None:
+        experiencer = "patient"
+    if not isinstance(experiencer, str):
+        raise TypeError(
+            f"{source}['experiencer'] must be a string, got {type(experiencer).__name__}"
+        )
+    experiencer = experiencer.strip().lower()
+    if experiencer not in EXPERIENCER_VALUES:
+        raise ValueError(
+            f"{source}['experiencer'] must be one of {sorted(EXPERIENCER_VALUES)}, "
+            f"got {experiencer!r}"
+        )
+    normalised["experiencer"] = experiencer
+
+    hypothetical_question = extracted_entities.get("hypothetical_question", False)
+    if hypothetical_question is None:
+        hypothetical_question = False
+    if not isinstance(hypothetical_question, bool):
+        raise TypeError(
+            f"{source}['hypothetical_question'] must be a bool, "
+            f"got {type(hypothetical_question).__name__}"
+        )
+    normalised["hypothetical_question"] = hypothetical_question
 
     sex = extracted_entities.get("sex")
     if sex is not None and not isinstance(sex, str):

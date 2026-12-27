@@ -21,3 +21,7 @@ mutants/
 
 # Local Streamlit overrides may contain secrets.
 .streamlit/secrets.toml
+
+# Hypothesis example database (generated locally by property tests).
+.hypothesis/
+.mutmut-cache
