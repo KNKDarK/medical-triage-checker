@@ -416,3 +416,25 @@ message, notes, ...) are **refused** by `build_record` and **stripped** by
 `redact`, unknown keys are refused because the schema is closed, and any string
 value that contains an email or phone number is replaced with `[redacted]` on the
 way out. There is no parameter for free text, on purpose.
+
+## 9. The review packet is how "verified" stops being false
+
+`scripts/export_review_packet.py` writes `review_packet/`: one row per rule
+(`rules_review.csv`), every case with the answers blank (`cases_blind_review.csv`),
+the engine's current answers in a **separate** file with the ruleset version
+(`cases_engine_reference.csv`), the open questions from this document
+(`open_questions.csv`), and a one-page `REVIEWER_GUIDE.md`.
+
+The split is deliberate. A reviewer who sees the engine's answer first reviews the
+engine; a reviewer who answers first reviews the *case*. The packet therefore
+keeps them in different files, and `test_review_packet.py` fails if the blind
+sheet ever gains a tier column.
+
+Two rules stay absolute:
+
+1. A row is only `verified` once `source_citation` **and**
+   `reviewer_name_reg_no` are filled in from something the reviewer could check.
+   `scripts/lint_rules.py` enforces the same invariant on the rule tables.
+2. The packet is regenerated, not edited: run the script after any rule change.
+   `review_packet/*.xlsx` is ignored because it is a binary copy of the CSVs; the
+   CSVs and the guide are committed so a reviewer can read them from the repo.
