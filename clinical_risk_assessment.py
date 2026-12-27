@@ -496,7 +496,7 @@ def build_vitals(temperature: Optional[float] = None,
         vitals["spo2"] = spo2
     if systolic_bp is not None:
         # Systolic only; diastolic is unknown rather than estimated.
-        vitals["blood_pressure"] = f"{systolic_bp}/? (systolic only)"
+        vitals["blood_pressure"] = str(systolic_bp)
     return vitals
 
 
@@ -552,10 +552,6 @@ def validate_risk_assessment(risk_assessment: Optional[Dict[str, Any]],
             if item.strip():
                 cleaned.append(item.strip())
         normalised[field_name] = cleaned
-
-    # Preserve any extra keys the caller added (forward compatibility).
-    for key, value in risk_assessment.items():
-        normalised.setdefault(key, value)
 
     return normalised
 

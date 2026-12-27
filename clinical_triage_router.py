@@ -286,40 +286,32 @@ class ClinicalTriageRouter:
     }
 
     # UNDETERMINED ROUTING CRITERIA
-    # Used when the input carries no usable clinical signal, or when nothing in
-    # the criteria tables matches. Never silently downgrade to HOME-CARE.
+    # Used when no criteria match, including empty input. Never silently
+    # downgrade to HOME-CARE: "not recognised" is not "not serious".
     UNDETERMINED_CRITERIA = {
-        'insufficient_data': {
-            'keywords': [],
-            'justification': 'Insufficient clinical information to assign a safe care tier',
-            'actions': [
-                'Collect a fuller history: onset, duration, severity, associated symptoms',
-                'Measure vital signs (temperature, heart rate, SpO2, blood pressure) if possible',
-                'Contact a clinician now if any red flag develops (chest pain, breathlessness, '
-                'fainting, heavy bleeding, one-sided weakness or speech difficulty)',
-            ],
-            'patient_message': 'We could not work out a safe care recommendation from what was entered. '
-                               'That is not the same as "nothing is wrong". Please add more detail about your '
-                               'symptoms, or contact a healthcare professional if you are worried or getting worse.',
-        },
         'no_criteria_match': {
             'keywords': [],
             'justification': 'No red flag or triage criterion matched the available information; '
                              'a care tier cannot be assigned from this input',
             'actions': [
-                'Do not treat this as reassurance - the information may be incomplete or unusual',
-                'Gather more detail (onset, duration, severity, associated symptoms, vitals)',
+                'Do not treat this as reassurance - collect a fuller history '
+                '(onset, duration, severity, associated symptoms) and vitals',
                 'Escalate to a clinician for any worsening symptom',
             ],
-            'patient_message': 'The information entered did not match any of our triage rules, so we cannot give '
-                               'a safe recommendation. Please describe your symptoms in more detail, or speak to a '
-                               'healthcare professional if you are concerned.',
+            'patient_message': 'We could not work out a safe care recommendation from what was entered. '
+                               'That is not the same as "nothing is wrong". Please add more detail about your '
+                               'symptoms, or contact a healthcare professional if you are worried.',
         },
     }
 
     def __init__(self):
         """Initialize the triage router."""
-        pass
+        # Merged view of every criteria table, used to resolve the category names
+        # that appear in ``require_exclusion``.
+        self._all_criteria: Dict[str, Dict] = {}
+        for table in (self.EMERGENCY_CRITERIA, self.URGENT_CRITERIA,
+                      self.NON_URGENT_CRITERIA, self.HOME_CARE_CRITERIA):
+            self._all_criteria.update(table)
 
     def route(self, extracted_entities: Dict[str, Any],
               risk_assessment: Dict[str, Any],
@@ -343,16 +335,13 @@ class ClinicalTriageRouter:
         # iterated character by character and returned HOME-CARE).
         extracted_entities = validate_extracted_entities(extracted_entities)
         risk_assessment = validate_risk_assessment(risk_assessment)
-        additional_vitals = self._normalise_vitals(additional_vitals)
 
-        # Step 0b: No usable clinical data at all -> UNDETERMINED, never HOME-CARE.
-        if not self._has_sufficient_data(extracted_entities, additional_vitals):
-            return self._create_decision(
-                'UNDETERMINED',
-                self.UNDETERMINED_CRITERIA['insufficient_data'],
-                extracted_entities,
-                risk_assessment
-            )
+        # Keep only measured values; a None must not read as "temperature None".
+        additional_vitals = {
+            key: value
+            for key, value in (additional_vitals or {}).items()
+            if value is not None and str(value).strip() != ""
+        }
 
         # Step 1: Check for RED FLAGS from risk assessment (strongest signal)
         if risk_assessment.get('red_flags_present') and len(risk_assessment['red_flags_present']) > 0:
@@ -497,14 +486,8 @@ class ClinicalTriageRouter:
         matched literally. Previously the whole block was a no-op, so a
         HOME-CARE "mild" hit could win even when "severe" was also present.
         """
-        all_criteria = {}
-        all_criteria.update(self.EMERGENCY_CRITERIA)
-        all_criteria.update(self.URGENT_CRITERIA)
-        all_criteria.update(self.NON_URGENT_CRITERIA)
-        all_criteria.update(self.HOME_CARE_CRITERIA)
-
         for exclusion in exclusions:
-            category = all_criteria.get(exclusion)
+            category = self._all_criteria.get(exclusion)
             terms = category.get('keywords', []) if category else [exclusion.replace('_', ' ')]
             if not terms:
                 continue
@@ -512,39 +495,6 @@ class ClinicalTriageRouter:
             pattern = r'\b(?:' + alternation + r')\b'
             if search_unnegated(pattern, searchable_text):
                 return True
-        return False
-
-    def _normalise_vitals(self, additional_vitals: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-        """
-        Validate the optional vitals dict.
-
-        Only measured values are kept; ``None``/blank entries are dropped so the
-        engine never treats an unmeasured vital as observed.
-        """
-        if additional_vitals is None:
-            return {}
-        if not isinstance(additional_vitals, dict):
-            raise TypeError(
-                "additional_vitals must be a dict, got "
-                f"{type(additional_vitals).__name__}"
-            )
-        return {
-            key: value
-            for key, value in additional_vitals.items()
-            if value is not None and str(value).strip() != ""
-        }
-
-    def _has_sufficient_data(self, extracted_entities: Dict[str, Any],
-                             additional_vitals: Dict[str, Any]) -> bool:
-        """Return True when there is at least one usable clinical data point."""
-        if extracted_entities.get('symptoms_found'):
-            return True
-        if (extracted_entities.get('chief_complaint') or '').strip():
-            return True
-        if extracted_entities.get('age') is not None:
-            return True
-        if additional_vitals:
-            return True
         return False
 
     def _create_decision(self, care_tier: str, criteria: Dict,

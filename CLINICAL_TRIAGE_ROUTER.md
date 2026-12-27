@@ -109,7 +109,7 @@ Triggered by:
 **Not enough information (or no rule matched) to assign a tier — this is NOT reassurance**
 
 Triggered by:
-- Empty input, or input with no symptoms, complaint, age or vitals at all
+- Empty input (no symptoms, complaint, age or vitals)
 - Symptoms that match none of the criteria tables
 
 **Actions:**

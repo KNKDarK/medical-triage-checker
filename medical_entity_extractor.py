@@ -279,11 +279,6 @@ class MedicalEntityExtractor:
         asserted, _ = self._split_symptoms(text)
         return asserted
 
-    def _extract_negated_symptoms(self, text: str) -> List[str]:
-        """Extract symptoms the narrative explicitly denies."""
-        _, negated = self._split_symptoms(text)
-        return negated
-
     def _split_symptoms(self, text: str) -> Tuple[List[str], List[str]]:
         """
         Split symptom mentions into asserted and denied.
@@ -459,9 +454,6 @@ def validate_extracted_entities(extracted_entities: Dict[str, Any],
             f"{source}['sex'] must be a string or None, got {type(sex).__name__}"
         )
     normalised["sex"] = sex.strip().lower() if isinstance(sex, str) and sex.strip() else None
-
-    for key, value in extracted_entities.items():
-        normalised.setdefault(key, value)
 
     return normalised
 

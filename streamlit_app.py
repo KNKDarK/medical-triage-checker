@@ -3,7 +3,7 @@ from datetime import datetime
 import re
 import urllib.parse
 import json
-from medtriage import get_db, signup_user, login_user, validate_email
+from medtriage import signup_user, login_user, validate_email
 from medical_entity_extractor import extract_medical_entities, validate_extracted_entities
 from clinical_risk_assessment import (
     assess_checklist_symptoms,
@@ -989,8 +989,8 @@ with tab_triage:
                 with workflow_col3:
                     st.markdown("**Step 3: Routing**")
                     st.markdown(f"- **Care Tier: {tier}**")
-                    st.markdown(f"- Philosophy: Conservative")
-                    st.markdown(f"- Status: Routed")
+                    st.markdown("- Philosophy: Conservative")
+                    st.markdown("- Status: Routed")
             
             # Download decision
             decision_json = json.dumps(triage_decision, indent=2)

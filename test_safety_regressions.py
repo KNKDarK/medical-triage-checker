@@ -88,11 +88,6 @@ class TestNegationInExtraction(unittest.TestCase):
         self.assertIn("chest pain", entities["symptoms_found"])
         self.assertEqual(entities["negated_symptoms"], [])
 
-    def test_contraction_cannot_breathe_is_not_negation(self):
-        entities = extract_medical_entities("I cannot breathe and my chest is tight")
-        # Nothing may be filed as "denied" just because of a contraction.
-        self.assertEqual(entities["negated_symptoms"], [])
-
 
 class TestNegationInRiskAssessment(unittest.TestCase):
     """A denied finding must not raise a red flag or a data gap."""

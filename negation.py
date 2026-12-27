@@ -12,8 +12,8 @@ The approach is a lightweight approximation of NegEx:
 * Clause boundaries are punctuation (``,`` ``;`` ``:`` ``.`` ``!`` ``?`` and
   newline) and adversative conjunctions ("but", "however", "although", ...).
 * A cue only reaches back ``NEGATION_WINDOW`` characters.
-* Pseudo-negation ("not sure", "maybe", "rule out", "worried about") does *not*
-  count as negation, because those phrasings usually describe a real concern.
+* Pseudo-negation ("not sure", "maybe", "rule out", "r/o") does *not* count
+  as negation, because those phrasings usually describe a real concern.
 * Contractions such as "can't" / "cannot" are deliberately **not** cues:
   "I can't breathe" is a red flag, not a denial.
 
@@ -25,7 +25,7 @@ Dependency-free (standard library only).
 """
 
 import re
-from typing import Iterator, Match, Optional, Pattern, Union
+from typing import Match, Optional, Pattern, Union
 
 # How many characters before a match a negation cue may reach.
 NEGATION_WINDOW = 60
@@ -55,8 +55,7 @@ _NEGATION_CUE = re.compile(
 _PSEUDO_NEGATION = re.compile(
     r"\b(?:"
     r"not\s+sure|not\s+certain|unsure|unclear|can['\u2019]?t\s+(?:tell|say)"
-    r"|maybe|possibly|might|could\s+be|rule\s+out|r/o|question\s+of"
-    r"|afraid|worried|concerned|suspect(?:ed)?|history\s+of"
+    r"|maybe|possibly|might|rule\s+out|r/o|question\s+of"
     r")\b",
     re.IGNORECASE,
 )
@@ -108,43 +107,23 @@ def is_negated(text: str, start: int, end: Optional[int] = None) -> bool:
     return False
 
 
-def iter_unnegated(
-    pattern: Union[str, Pattern[str]],
-    text: str,
-    flags: int = 0,
-) -> Iterator[Match[str]]:
-    """
-    Yield every match of ``pattern`` in ``text`` that is not negated.
-
-    Args:
-        pattern: Compiled pattern or pattern string.
-        text: Text to search.
-        flags: Regex flags, only used when ``pattern`` is a string.
-
-    Yields:
-        ``re.Match`` objects for asserted (non-negated) occurrences only.
-    """
-    if not text:
-        return
-    regex = re.compile(pattern, flags) if isinstance(pattern, str) else pattern
-    for match in regex.finditer(text):
-        if not is_negated(text, match.start(), match.end()):
-            yield match
-
-
 def search_unnegated(
     pattern: Union[str, Pattern[str]],
     text: str,
     flags: int = 0,
 ) -> Optional[Match[str]]:
-    """Return the first non-negated match of ``pattern``, or None."""
-    return next(iter_unnegated(pattern, text, flags), None)
+    """
+    Return the first asserted (non-negated) match of ``pattern``, or None.
 
-
-def contains_unnegated(
-    pattern: Union[str, Pattern[str]],
-    text: str,
-    flags: int = 0,
-) -> bool:
-    """Return True when ``pattern`` matches at least once outside a negation scope."""
-    return search_unnegated(pattern, text, flags) is not None
+    Args:
+        pattern: Compiled pattern or pattern string.
+        text: Text to search.
+        flags: Regex flags, only used when ``pattern`` is a string.
+    """
+    if not text:
+        return None
+    regex = re.compile(pattern, flags) if isinstance(pattern, str) else pattern
+    for match in regex.finditer(text):
+        if not is_negated(text, match.start(), match.end()):
+            return match
+    return None
