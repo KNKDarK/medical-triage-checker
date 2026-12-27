@@ -17,26 +17,28 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from medtriage.engine.assessment import Assessment
 from medtriage.engine.text_normalisation import tidy
-from medtriage.intake.understanding import paediatric_vitals_warning, subject_label
+from medtriage.intake.understanding import (
+    VITAL_DISPLAY,
+    absence_phrases,
+    format_vital,
+    paediatric_vitals_warning,
+    subject_label,
+)
 
 __all__ = ["build_handoff", "HANDOFF_HEADER"]
 
 HANDOFF_HEADER = "WHAT TO TELL THE CLINICIAN"
 
-#: Vitals this tool can score, with the unit shown to the clinician.
-VITAL_DISPLAY = (
-    ("temperature", "Temperature", "\u00b0F"),
-    ("heart_rate", "Heart rate", " bpm"),
-    ("spo2", "SpO2", "%"),
-    ("blood_pressure", "Systolic BP", " mmHg"),
-)
+#: Vitals this tool can score, with the unit shown to the clinician. The table
+#: lives in ``understanding`` so the form and the card cannot disagree about how a
+#: reading is written ("Heart rate 118 bpm", never "heart_rate 118").
 
 
-def _format_vital(vitals: Dict[str, Any], key: str, unit: str) -> str:
+def _format_vital(vitals: Dict[str, Any], key: str, suffix: str) -> str:
     value = vitals.get(key)
     if value is None or str(value).strip() == "":
         return "not measured"
-    return f"{value}{unit}"
+    return format_vital(value, suffix)
 
 
 def _items(values: Optional[Iterable[str]], empty: str) -> str:
@@ -106,6 +108,16 @@ def build_handoff(entities: Dict[str, Any],
     lines.append("")
     lines.append("WHAT I REPORTED (extracted by this tool, then checked by me)")
     lines.append("  Findings: " + _items(entities.get("symptoms_found"), "none recorded"))
+    # "he is not breathing" is a finding in the patient's words, but the phrase
+    # list has nothing to extract from it, so the card would otherwise say
+    # "none recorded". Quoted verbatim and labelled, so it is not read as a
+    # diagnosis this tool made: the absence rules still decide the tier.
+    absent = absence_phrases(raw_narrative)
+    if absent:
+        lines.append(
+            "  In the patient's own words (verbatim, not interpreted): "
+            + "; ".join(f'"{phrase}"' for phrase in absent)
+        )
     lines.append("  Denied:   " + _items(entities.get("negated_symptoms"), "none recorded"))
     history = _items(entities.get("historical_symptoms"), "")
     if history:
@@ -133,8 +145,8 @@ def build_handoff(entities: Dict[str, Any],
 
     lines.append("")
     lines.append("MEASURED VITALS (blank means not measured, not normal)")
-    for key, label, unit in VITAL_DISPLAY:
-        lines.append(f"  {label}: {_format_vital(vitals, key, unit)}")
+    for key, label, suffix in VITAL_DISPLAY:
+        lines.append(f"  {label}: {_format_vital(vitals, key, suffix)}")
 
     for warning in getattr(assessment, "vitals_warnings", ()) or ():
         lines.append("  NOTE: " + warning)

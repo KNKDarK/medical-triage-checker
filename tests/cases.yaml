@@ -90,7 +90,7 @@ cases:
     input: {narrative: "HR 400 and chest pain"}
     expect:
       tier: EMERGENCY
-      vitals_warnings_include: ["couldn't score HR 400"]
+      vitals_warnings_include: ["Heart rate 400 bpm is outside the range"]
     tags: [vitals, free-text, safety]
     note: "Refused loudly, still scored on the finding that was real."
 
@@ -98,7 +98,7 @@ cases:
     kind: narrative
     input: {narrative: "SpO2 150"}
     expect:
-      vitals_warnings_include: ["couldn't score SpO2 150"]
+      vitals_warnings_include: ["SpO2 150% is outside the range"]
     tags: [vitals, free-text, safety]
 
   - name: narrative - free text vitals in a child

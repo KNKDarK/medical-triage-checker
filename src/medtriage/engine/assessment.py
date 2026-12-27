@@ -256,7 +256,14 @@ def build_assessment(entities: Dict[str, Any],
         "systolic_bp": systolic,
     }
     unmeasured = tuple(name for name, value in measured.items() if value is None)
-    vital_labels = {"systolic_bp": "systolic blood pressure"}
+    # Human labels only: this list is printed on the handoff card, where
+    # "- heart_rate not measured" is the engine talking to itself.
+    vital_labels = {
+        "temperature": "Temperature",
+        "heart_rate": "Heart rate",
+        "spo2": "SpO2",
+        "systolic_bp": "Systolic BP",
+    }
     for name in unmeasured:
         missing.append(f"{vital_labels.get(name, name)} not measured")
 

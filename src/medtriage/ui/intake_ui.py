@@ -36,9 +36,12 @@ from medtriage.engine.assessment import build_assessment
 from medtriage.config import EMERGENCY_NOTICE
 from medtriage.intake.handoff import build_handoff
 from medtriage.engine.extractor import extract_medical_entities, extract_vitals
+from medtriage.intake.audit_hooks import record_transition
 from medtriage.intake.understanding import (
+    absence_phrases,
     correct_entities,
     entity_signature,
+    extreme_reading_warnings,
     format_findings,
     parse_terms,
     understanding_summary,
@@ -52,6 +55,7 @@ __all__ = [
     "OUTDATED_CARD_MARKER",
     "EMPTY_SUBMIT_NOTICE",
     "CLEARED_NOTICE",
+    "NO_MATCH_NOTICE",
 ]
 
 #: Said once, plainly, above the form.
@@ -81,6 +85,13 @@ EMPTY_SUBMIT_NOTICE = (
 
 #: Pressing "Start new intake / Clear".
 CLEARED_NOTICE = "Cleared. Nothing from the previous entry is kept."
+
+#: Nothing in the phrase list matched. Distinct from "nothing typed": the words
+#: are still on the card, so the patient needs to know the difference.
+NO_MATCH_NOTICE = (
+    "No specific symptom keywords were recognised — your original wording is still "
+    "included verbatim on the card below. You can also type key symptoms here."
+)
 
 #: Every session key this screen owns shares this prefix. The prefix is the
 #: contract: logout, mode changes and the Clear button all wipe ``intake*`` and
@@ -192,7 +203,8 @@ def render_intake() -> None:
                         key="intake_spo2", placeholder="Not measured")
     with col_d:
         st.number_input("Systolic BP (mmHg)", 40, 300, value=None, step=1,
-                        key="intake_sbp", placeholder="Not measured")
+                        key="intake_sbp", placeholder="Not measured",
+                        help="Top (systolic) number only — e.g. 120 from 120/80.")
 
     st.number_input("Age in years (optional)", 0, 120, value=None, step=1,
                     key="intake_age", placeholder="Not stated")
@@ -221,6 +233,7 @@ def _handle_clear() -> None:
     moment a widget's stored value may be reset."""
     reset_intake_state()
     st.session_state["intake_notice"] = CLEARED_NOTICE
+    record_transition("intake.clear", mode="intake")
 
 
 def _handle_read_back() -> None:
@@ -275,6 +288,7 @@ def _read_back(narrative: str,
     st.session_state["intake_baseline_denials"] = parse_terms(denials_text)
     st.session_state["intake_findings"] = findings_text
     st.session_state["intake_denials"] = denials_text
+    record_transition("intake.readback", mode="intake")
 
 
 def _render_remembered(current_signature: str) -> None:
@@ -308,6 +322,19 @@ def _render_remembered(current_signature: str) -> None:
             help="Kept separate: a denial is never scored as a finding.",
         )
 
+    if not parse_terms(findings_text) and not parse_terms(denials_text):
+        st.info(NO_MATCH_NOTICE)
+
+    # The patient's own words for an absent function ("not breathing"), quoted and
+    # labelled. The card carries the same line; nothing here names a diagnosis.
+    absent = absence_phrases(entities.get("raw_narrative"))
+    if absent:
+        st.markdown(
+            "**In your words:** "
+            + _escape("; ".join(f'"{phrase}"' for phrase in absent))
+            + " — quoted, not interpreted."
+        )
+
     if summary["history"]:
         st.markdown("**Past history** (recorded, not part of what is happening now): "
                     + _escape(", ".join(summary["history"])))
@@ -329,6 +356,10 @@ def _render_remembered(current_signature: str) -> None:
             "different."
         )
     for warning in warnings:
+        st.warning(warning)
+    # Input sanity, not triage: the intake screen shows no tier, so an extreme
+    # reading would otherwise sit there with no comment at all.
+    for warning in extreme_reading_warnings(vitals):
         st.warning(warning)
     if summary["warning"]:
         st.warning(summary["warning"])
@@ -376,4 +407,5 @@ def _render_remembered(current_signature: str) -> None:
         mime="text/plain",
         use_container_width=True,
         key="intake_download",
+        on_click=record_transition, args=("intake.export",), kwargs={"mode": "intake"},
     )

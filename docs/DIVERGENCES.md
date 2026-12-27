@@ -295,7 +295,26 @@ been read by a clinician.
   39 °C (hypothermia) or as 39 °F; the UI asks for °C or °F instead.
 * An implausible free-text value does not crash and is not dropped: it becomes a
   warning in "Here's what I understood" and in the handoff
-  (`"couldn't score HR 400 — please double-check the value and the unit"`).
+  (`"Heart rate 400 bpm is outside the range this form can check. Double-check the
+  number and the unit. It has not been added to the card."`). The same now holds
+  for a bare systolic reading with no diastolic - `"bp 400"` and `"bp 20"` used to
+  be invisible, because only the `120/80` shape was matched. The warning is one
+  sentence with a human label and unit; it no longer reproduces the engine's
+  exception text (which named the field `heart_rate` and repeated the advice).
+* The **absence phrases** (`"not breathing"`, `"no pulse"`, `"not responding"`,
+  `"bleeding won't stop"`) are quoted verbatim on the handoff card under
+  `In the patient's own words (verbatim, not interpreted)`, because the phrase
+  list extracts nothing from them and the card otherwise read
+  `Findings: none recorded`. Quoting is not a diagnosis: the absence rules still
+  decide the tier, the symptom lists are untouched, and the words are only shown.
+* **Extreme-reading check (intake only).** A typed reading outside a loose range
+  (`< 95 °F` or `>= 104 °F`, `< 45` or `> 140` bpm, `SpO2 < 90%`, systolic
+  `< 90` or `> 180 mmHg`) gets a neutral "double-check the device, the number and
+  the unit" warning plus the static reminder to call 112/108 if the number really
+  is what was entered, labelled `This is a typing check, not a diagnosis.` It sets
+  no tier and is not in `rules.py`; intake mode shows no tier at all, so without
+  it a typed SpO2 of 60 sat there with no comment. The bands are unverified by a
+  clinician and are a plausibility screen, not clinical thresholds.
 * The paediatric guardrail survives both doors: for `age < 18` the adult-range
   warning is raised whether the numbers came from the checklist or from prose.
 * ConText in `negation.py`: `experiencer` (`patient` / `other`), `temporality`

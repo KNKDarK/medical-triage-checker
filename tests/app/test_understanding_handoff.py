@@ -124,8 +124,8 @@ class TestUnderstandingSummary:
         summary = understanding_summary(entities, vitals_from_checklist(101.0, None, None, None))
         assert summary["findings"] == ["mild fatigue"]
         assert summary["denials"] == ["fever"]
-        assert "temperature" in summary["measured_vitals"]
-        assert "heart rate" in summary["unmeasured_vitals"]
+        assert summary["measured_vitals"]["Temperature"] == "101.0 \u00b0F"
+        assert "Heart rate" in summary["unmeasured_vitals"]
 
     def test_signature_is_stable_and_detects_change(self):
         entities = entities_from_checklist(general_symptoms=["Fatigue"])
