@@ -5,6 +5,7 @@ import urllib.parse
 import json
 import html
 
+from config import APP_MODE_INTAKE, APP_MODE_SHADOW, app_mode
 from medtriage import MIN_PASSWORD_LENGTH, signup_user, login_user, validate_email
 from medical_entity_extractor import (
     extract_medical_entities,
@@ -250,6 +251,26 @@ if not st.session_state.authenticated and not st.session_state.is_guest:
     st.caption("---")
     st.caption("👤 **Guest:** Try the triage checker with limited uses. Sign up to save reports and unlock unlimited access.")
     st.caption("⚠️ **Disclaimer:** This tool provides informational triage guidance only. It does not diagnose or replace professional medical advice.")
+    st.stop()
+
+
+# ---------------------------------------------------------------------------
+# App mode seam. The prototype (default) renders everything below; intake and
+# shadow_triage stop here with a surface that cannot show a care tier. See
+# config.py for why.
+# ---------------------------------------------------------------------------
+_APP_MODE = app_mode()
+
+if _APP_MODE in (APP_MODE_INTAKE, APP_MODE_SHADOW):
+    from intake_ui import render_intake
+
+    if _APP_MODE == APP_MODE_SHADOW:
+        # The engine still runs for comparison, but the tier is not advice.
+        st.info(
+            "**Shadow mode.** This deployment records what you describe and hands it "
+            "to a clinician. It does not give you an urgency rating."
+        )
+    render_intake()
     st.stop()
 
 

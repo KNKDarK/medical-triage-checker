@@ -370,3 +370,49 @@ Four real gaps this run exposed, each now pinned:
   historical first match must not stop the scan (`continue` vs `break`).
 * `"his chest pain"` - the possessive *inside* the matched phrase - was untested,
   so a mutant that dropped the phrase from the experiencer probe survived.
+
+## 8. Deployment modes: who is allowed to speak
+
+`config.py` reads `APP_MODE` at call time. The default is `prototype_triage`, so
+every existing test and demo keeps its behaviour.
+
+| Mode | Sees | Does not see |
+| --- | --- | --- |
+| `prototype_triage` (default) | everything: both front doors, tier, score, audit tabs | - |
+| `intake` | emergency notice, "Here's what I understood", clinician handoff card | any care tier, score, "safe to wait" phrasing |
+| `shadow_triage` | the same as `intake`, labelled shadow | the tier as advice |
+
+The point of the seam is that an **unreviewed rule table must not tell a patient
+how urgent they are**. All 72 rules carry `verified: false`; until a clinician
+signs them off, the tier is a prototype artefact, not advice. `intake` and
+`shadow_triage` still run the engine (the handoff card needs the missing-data
+list) but render no tier - pinned by an AppTest that fails if any of
+`EMERGENCY`, `URGENT`, `NON-URGENT`, `HOME-CARE`, `UNDETERMINED`, `Care tier`,
+`Severity Score` or `safe to wait` appears in intake mode.
+
+An unrecognised `APP_MODE` raises instead of falling back: a typo must not
+silently put tiers in front of patients.
+
+### 8.1 The FHIR export is a draft and says so
+
+`fhir_export.py` builds a Bundle shaped like an NRCeS ABDM `OPConsultRecord`
+(Composition + Patient placeholder + Observations + Conditions). It is **not**
+ABDM-certified, not NRCeS-validated, and not clinically reviewed. Every resource
+carries `meta.tag` = `draft`, the Bundle carries the notice in an `extension`, and
+no SNOMED/LOINC coding is invented - CodeableConcepts are text-only, because a
+made-up code is worse than an absent one. Open: real code mapping, a certified
+validator run, and an ABDM sandbox submission, all of which are review tasks.
+
+No PHI is exported by construction: the Patient resource has no name, identifier,
+telecom, address or birth date, the raw narrative is never copied in, and a chief
+complaint is only exported when the extractor produced a short phrase
+(<= 60 characters) rather than a paragraph of narration.
+
+### 8.2 The audit log cannot hold patient data
+
+`audit_log.py` writes exactly `{event, mode, ruleset_version, rule_ids,
+timestamp_utc}`. Forbidden keys (narrative, name, email, phone, address, MRN,
+message, notes, ...) are **refused** by `build_record` and **stripped** by
+`redact`, unknown keys are refused because the schema is closed, and any string
+value that contains an email or phone number is replaced with `[redacted]` on the
+way out. There is no parameter for free text, on purpose.

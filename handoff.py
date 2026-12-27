@@ -47,7 +47,8 @@ def _items(values: Optional[Iterable[str]], empty: str) -> str:
 def build_handoff(entities: Dict[str, Any],
                   vitals: Optional[Dict[str, Any]],
                   assessment: Assessment,
-                  corrected: bool = False) -> str:
+                  corrected: bool = False,
+                  include_tier: bool = True) -> str:
     """
     Render the clinician handoff card.
 
@@ -61,6 +62,10 @@ def build_handoff(entities: Dict[str, Any],
         vitals: Measured vitals; unmeasured values must be absent, not None.
         assessment: The final :class:`assessment.Assessment`.
         corrected: True when the patient edited the extracted findings.
+        include_tier: False in the patient-facing intake mode, where no dynamic
+            tier, score or "safe to wait" wording may be shown. The findings,
+            denials, history, vitals and missing-data list still render, because
+            those are what a clinician needs.
 
     Returns:
         Plain text, ready to copy or download. Never HTML: the UI renders it in
@@ -140,11 +145,14 @@ def build_handoff(entities: Dict[str, Any],
         lines.append("WARNING - ADULT VITAL RANGES ONLY")
         lines.append("  " + paediatric_warning)
 
-    lines.append("")
-    lines.append(f"THIS TOOL'S TIER: {assessment.tier}")
-    lines.append(f"  Ordinal severity indicator: {assessment.score}/100 (not a validated score)")
-    for flag in assessment.red_flags:
-        lines.append(f"  Red flag: {flag}")
+    if include_tier:
+        lines.append("")
+        lines.append(f"THIS TOOL'S TIER: {assessment.tier}")
+        lines.append(
+            f"  Ordinal severity indicator: {assessment.score}/100 (not a validated score)"
+        )
+        for flag in assessment.red_flags:
+            lines.append(f"  Red flag: {flag}")
     for reason in assessment.reasons:
         if reason.startswith("Red flag:"):
             continue
