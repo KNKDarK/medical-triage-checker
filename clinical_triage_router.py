@@ -25,6 +25,7 @@ from dataclasses import dataclass, asdict, field
 from negation import search_unnegated
 from medical_entity_extractor import validate_extracted_entities
 from clinical_risk_assessment import validate_risk_assessment
+from rules import Rule, _criteria_rules
 
 
 # Total order over care tiers, used to resolve competing matches with max().
@@ -66,7 +67,7 @@ class ClinicalTriageRouter:
 
     # EMERGENCY ROUTING CRITERIA
     # Any of these red flags warrant immediate emergency routing
-    EMERGENCY_CRITERIA = {
+    EMERGENCY_CRITERIA = _criteria_rules({
         # Absent normal function: the *negation* is the finding, not a denial.
         # "There is no pulse" is a cardiac arrest, not "pulse denied", so these
         # keywords are matched without negation filtering (ignore_negation).
@@ -183,11 +184,11 @@ class ClinicalTriageRouter:
                        'Do not induce vomiting unless instructed'],
             'patient_message': 'Poisoning or overdose needs emergency help. Call Poison Control immediately at 1-800-222-1222. They will tell you exactly what to do. If you\'re having trouble breathing or are unconscious, call 911.'
         },
-    }
+    }, prefix="triage.emergency", tier="EMERGENCY")
 
     # URGENT ROUTING CRITERIA
     # These presentations need medical evaluation within hours
-    URGENT_CRITERIA = {
+    URGENT_CRITERIA = _criteria_rules({
         'moderate_chest_pain': {
             'keywords': ['chest pain', 'moderate breathing difficulty',
                          'shortness of breath', 'difficulty breathing',
@@ -255,11 +256,11 @@ class ClinicalTriageRouter:
                        'Monitor for signs of dehydration'],
             'patient_message': 'Severe vomiting or diarrhea can quickly lead to dehydration. Go to an urgent care center or emergency room today for IV fluids and evaluation.'
         },
-    }
+    }, prefix="triage.urgent", tier="URGENT")
 
     # NON-URGENT ROUTING CRITERIA
     # These can be scheduled for routine outpatient care
-    NON_URGENT_CRITERIA = {
+    NON_URGENT_CRITERIA = _criteria_rules({
         'mild_respiratory': {
             'keywords': ['cough', 'sore throat', 'mild respiratory', 'runny nose', 'congestion'],
             'require_exclusion': ['severe_respiratory', 'high_fever'],
@@ -303,11 +304,11 @@ class ClinicalTriageRouter:
                        'Schedule routine visit if persists'],
             'patient_message': 'Minor skin issues usually clear up with good hygiene and time. Keep the area clean and dry. Use over-the-counter creams if you need them. Schedule a routine doctor visit if it doesn\'t improve or gets worse.'
         },
-    }
+    }, prefix="triage.non_urgent", tier="NON-URGENT")
 
     # HOME-CARE ROUTING CRITERIA
     # Minor, self-limiting issues manageable at home
-    HOME_CARE_CRITERIA = {
+    HOME_CARE_CRITERIA = _criteria_rules({
         'minor_symptoms': {
             'keywords': ['mild', 'minor', 'minimal'],
             'require_exclusion': ['severe', 'acute', 'emergency'],
@@ -318,11 +319,11 @@ class ClinicalTriageRouter:
                        'Contact doctor only if symptoms worsen or persist'],
             'patient_message': 'Your symptoms are mild and should improve with rest, fluids, and time. Most viral illnesses resolve on their own. Keep an eye on how you\'re feeling, and call your doctor if things get worse or don\'t improve in a week.'
         },
-    }
+    }, prefix="triage.home_care", tier="HOME-CARE")
 
     # A match rejected by ``require_exclusion`` is evidence of *higher* acuity,
     # so a veto must never leave the patient in a lower tier.
-    EXCLUSION_FLOOR_CRITERIA = {
+    EXCLUSION_FLOOR_CRITERIA = _criteria_rules({
         'vetoed_match': {
             'keywords': [],
             'justification': 'The only matching criteria were vetoed by higher-severity terms '
@@ -337,12 +338,12 @@ class ClinicalTriageRouter:
                                'urgent medical evaluation today, or call emergency services if you '
                                'feel very unwell.',
         },
-    }
+    }, prefix="triage.floor", tier="URGENT")
 
     # UNDETERMINED ROUTING CRITERIA
     # Used when no criteria match, including empty input. Never silently
     # downgrade to HOME-CARE: "not recognised" is not "not serious".
-    UNDETERMINED_CRITERIA = {
+    UNDETERMINED_CRITERIA = _criteria_rules({
         'no_criteria_match': {
             'keywords': [],
             'justification': 'No red flag or triage criterion matched the available information; '
@@ -359,17 +360,25 @@ class ClinicalTriageRouter:
                                'professional today, and call emergency services immediately if you feel '
                                'very unwell or your symptoms get worse.',
         },
-    }
+    }, prefix="triage.undetermined", tier="UNDETERMINED")
+
+    # Rule ids used by the fallback paths (see ``rules.py`` for the schema).
+    UNDETERMINED_RULE_ID = "triage.undetermined.no_criteria_match"
+    EXCLUSION_FLOOR_RULE_ID = "triage.floor.vetoed_match"
 
     def __init__(self):
         """Initialize the triage router."""
         # Merged view of every criteria table, used to resolve the category names
         # that appear in ``require_exclusion``.
         self._exclusion_vetoed = False
-        self._all_criteria: Dict[str, Dict] = {}
+        # Keyed by the historical category name, i.e. the last segment of the
+        # rule id ("triage.urgent.high_fever" -> "high_fever"), because
+        # ``require_exclusion`` refers to categories by that name.
+        self._all_criteria: Dict[str, Rule] = {}
         for table in (self.EMERGENCY_CRITERIA, self.URGENT_CRITERIA,
                       self.NON_URGENT_CRITERIA, self.HOME_CARE_CRITERIA):
-            self._all_criteria.update(table)
+            for rule in table.values():
+                self._all_criteria[rule.id.rsplit(".", 1)[-1]] = rule
 
     def route(self, extracted_entities: Dict[str, Any],
               risk_assessment: Dict[str, Any],
@@ -452,14 +461,14 @@ class ClinicalTriageRouter:
             criteria = matches[care_tier]
         else:
             care_tier = 'UNDETERMINED'
-            criteria = self.UNDETERMINED_CRITERIA['no_criteria_match']
+            criteria = self.UNDETERMINED_CRITERIA[self.UNDETERMINED_RULE_ID]
 
         # Step 4: A vetoed match is evidence of *higher* acuity, so a failed
         # exclusion floors the result at URGENT instead of letting the patient
         # land in a reassuring tier.
         if self._exclusion_vetoed and tier_rank(care_tier) < TIER_RANK['URGENT']:
             care_tier = 'URGENT'
-            criteria = self.EXCLUSION_FLOOR_CRITERIA['vetoed_match']
+            criteria = self.EXCLUSION_FLOOR_CRITERIA[self.EXCLUSION_FLOOR_RULE_ID]
 
         return self._create_decision(
             care_tier,
@@ -501,37 +510,34 @@ class ClinicalTriageRouter:
         # later sentence ("I have a bad cough").
         return ' . '.join(text_parts).lower()
 
-    def _check_criteria_match(self, searchable_text: str, criteria_dict: Dict) -> Optional[Dict]:
+    def _check_criteria_match(self, searchable_text: str,
+                              criteria_dict: Dict[str, Rule]) -> Optional[Rule]:
         """
-        Return the first criteria entry whose keyword appears in the text.
+        Return the first rule whose pattern appears in the text.
 
         Matching is word-bounded, negation-aware ("no chest pain" does not match
-        the "chest pain" keyword) and honours ``require_exclusion``: if any
-        exclusion term is present, the keyword hit is discarded.
+        the "chest pain" pattern) and honours ``require_exclusion``: if any
+        exclusion term is present, the hit is discarded and remembered, because a
+        vetoed low-tier match is evidence of *higher* acuity.
         """
-        for category, criteria in criteria_dict.items():
-            keywords = criteria.get('keywords', [])
-            exclusions = criteria.get('require_exclusion', []) or []
-
-            ignore_negation = bool(criteria.get('ignore_negation'))
-
-            for keyword in keywords:
+        for rule in criteria_dict.values():
+            for pattern_text in rule.patterns:
                 # Word boundaries avoid partial matches (e.g. "pain" in "painting").
-                pattern = r'\b' + re.escape(keyword.lower()) + r'\b'
+                pattern = r'\b' + re.escape(pattern_text.lower()) + r'\b'
                 matched = (re.search(pattern, searchable_text)
-                           if ignore_negation
+                           if rule.ignore_negation
                            else search_unnegated(pattern, searchable_text))
                 if not matched:
                     continue
 
-                if exclusions and self._has_exclusion_term(searchable_text, exclusions):
+                if rule.require_exclusion and self._has_exclusion_term(
+                    searchable_text, rule.require_exclusion
+                ):
                     # e.g. HOME-CARE "mild" must not win when "severe" is present.
-                    # Remember the veto: a rejected low-tier match is evidence of
-                    # higher acuity, never a reason to fall through to a lower tier.
                     self._exclusion_vetoed = True
                     continue
 
-                return criteria
+                return rule
 
         return None
 
@@ -546,8 +552,8 @@ class ClinicalTriageRouter:
         HOME-CARE "mild" hit could win even when "severe" was also present.
         """
         for exclusion in exclusions:
-            category = self._all_criteria.get(exclusion)
-            terms = category.get('keywords', []) if category else [exclusion.replace('_', ' ')]
+            referenced = self._all_criteria.get(exclusion)
+            terms = list(referenced.patterns) if referenced else [exclusion.replace('_', ' ')]
             if not terms:
                 continue
             alternation = '|'.join(re.escape(term.lower()) for term in terms)
@@ -556,15 +562,15 @@ class ClinicalTriageRouter:
                 return True
         return False
 
-    def _create_decision(self, care_tier: str, criteria: Dict,
+    def _create_decision(self, care_tier: str, rule: Rule,
                         extracted_entities: Dict[str, Any],
                         risk_assessment: Dict[str, Any]) -> TriageDecision:
-        """Create a triage decision."""
+        """Create a triage decision from a rule."""
         return TriageDecision(
             care_tier=care_tier,
-            clinical_justification=criteria.get('justification', 'Clinical evaluation required'),
-            immediate_actions=criteria.get('actions', []),
-            patient_facing_message=criteria.get('patient_message', '')
+            clinical_justification=rule.justification or 'Clinical evaluation required',
+            immediate_actions=list(rule.actions),
+            patient_facing_message=rule.patient_message,
         )
 
     def _create_decision_from_red_flag(self, care_tier: str, red_flag: str,

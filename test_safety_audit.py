@@ -196,7 +196,8 @@ class TestTierOrdering:
         base = {"chief_complaint": "mild headache", "symptoms_found": ["headache"]}
         floor = tier_rank(route_patient(base, {})["care_tier"])
 
-        for keyword in ClinicalTriageRouter.EMERGENCY_CRITERIA["chest_pain"]["keywords"]:
+        chest_pain_rule = ClinicalTriageRouter.EMERGENCY_CRITERIA["triage.emergency.chest_pain"]
+        for keyword in chest_pain_rule.patterns:
             entities = dict(base)
             entities["chief_complaint"] = f"{base['chief_complaint']} and {keyword}"
             tier = route_patient(entities, {})["care_tier"]
@@ -421,9 +422,9 @@ class TestRuleCoverage:
     def test_every_red_flag_rule_is_reachable_and_never_reassuring(self):
         engine = ClinicalRiskAssessmentEngine()
         rules = {}
-        rules.update({f"absence:{p}": p for p in engine.ABSENCE_RED_FLAGS})
-        rules.update({f"critical:{p}": p for p in engine.CRITICAL_RED_FLAGS})
-        rules.update({f"concerning:{p}": p for p in engine.CONCERNING_FLAGS})
+        for table in (engine.ABSENCE_RED_FLAGS, engine.CRITICAL_RED_FLAGS, engine.CONCERNING_FLAGS):
+            for rule in table.values():
+                rules[rule.id] = rule.patterns[0]
 
         unreachable = []
         downgraded = []
@@ -442,12 +443,12 @@ class TestRuleCoverage:
 
     def test_every_emergency_keyword_escalates(self):
         router = ClinicalTriageRouter()
-        for category, criteria in router.EMERGENCY_CRITERIA.items():
-            for keyword in criteria["keywords"]:
+        for rule_id, rule in router.EMERGENCY_CRITERIA.items():
+            for keyword in rule.patterns:
                 entities = {"chief_complaint": keyword, "symptoms_found": []}
                 decision = route_patient(entities, {})
                 assert decision["care_tier"] == "EMERGENCY", (
-                    f"{category}/{keyword!r} -> {decision['care_tier']}"
+                    f"{rule_id}/{keyword!r} -> {decision['care_tier']}"
                 )
 
 

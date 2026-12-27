@@ -17,6 +17,7 @@ from dataclasses import dataclass, asdict, field
 
 from medical_entity_extractor import validate_extracted_entities
 from negation import search_unnegated
+from rules import _flag_rules
 
 
 @dataclass
@@ -40,15 +41,15 @@ class ClinicalRiskAssessmentEngine:
 
     # ABSENT NORMAL FUNCTION - matched *without* negation filtering, because the
     # denial is the finding: "no pulse" is an arrest, not a denied pulse.
-    ABSENCE_RED_FLAGS = {
+    ABSENCE_RED_FLAGS = _flag_rules({
         r'\b(?:is|are|was)\s+not\s+breathing\b|\bnot\s+breathing\b|\b(?:has\s+)?stopped\s+breathing\b': 'Not breathing (respiratory arrest)',
         r'\bno\s+(?:pulse|heartbeat)\b': 'No pulse/heartbeat',
         r'\bnot\s+(?:responding|responsive|rousable|waking\s+up)\b': 'Unresponsive / not responding',
         r'\bbleeding\b[^.]{0,30}\b(?:won[\'\u2019]?t|will\s+not|does\s+not)\s+stop\b': 'Bleeding that will not stop',
-    }
+    }, prefix="risk.absence", tier="EMERGENCY")
 
     # CRITICAL RED FLAGS - Life-threatening symptoms requiring immediate attention
-    CRITICAL_RED_FLAGS = {
+    CRITICAL_RED_FLAGS = _flag_rules({
         # Cardiovascular emergencies
         r'chest\s+(?:pain|pressure|tightness|discomfort)': 'Chest pain/pressure (ACS/MI risk)',
         r'acute\s+coronary': 'Acute coronary syndrome symptoms',
@@ -91,10 +92,10 @@ class ClinicalRiskAssessmentEngine:
         r'(?:suicidal|homicidal)\s+(?:ideation|thoughts)': 'Suicidal/homicidal ideation',
         r'\bpoisoning|overdose|ingestion': 'Toxin exposure/overdose',
         r'\btraumatic\s+(?:injury|accident)': 'Traumatic injury',
-    }
+    }, prefix="risk.critical", tier="EMERGENCY")
 
     # CONCERNING SYMPTOMS - Not immediately life-threatening but concerning
-    CONCERNING_FLAGS = {
+    CONCERNING_FLAGS = _flag_rules({
          r'(?:persistent|recurrent)\s+(?:chest|heart)\s+(?:pain|pressure)': 'Persistent chest pain (cardiac evaluation needed)',
          r'(?:sudden|acute)\s+(?:shortness\s+of\s+breath|dyspnea)': 'Acute dyspnea (PE/pneumonia risk)',
          r'\bshortness\s+of\s+breath\b': 'Shortness of breath (needs evaluation)',
@@ -106,7 +107,7 @@ class ClinicalRiskAssessmentEngine:
          r'\bpersistent\s+vomiting': 'Persistent vomiting (dehydration/obstruction)',
          r'(?:severe|profuse)\s+(?:bleeding|hemorrhage)': 'Significant bleeding',
          r'\bstroke\b': 'Possible stroke',
-     }
+     }, prefix="risk.concerning", tier="URGENT")
 
     # CRITICAL DATA GAPS - Missing information that significantly impacts risk assessment
     # Format: (symptom_pattern, required_data_point)
@@ -352,26 +353,26 @@ class ClinicalRiskAssessmentEngine:
         seen = set()
         
         # Absent normal function first: these are matched as-is, negation included.
-        for pattern, description in self.ABSENCE_RED_FLAGS.items():
-            if re.search(pattern, searchable_text, re.IGNORECASE):
-                if description not in seen:
-                    red_flags.append(description)
-                    seen.add(description)
+        for rule in self.ABSENCE_RED_FLAGS.values():
+            if any(re.search(pattern, searchable_text, re.IGNORECASE) for pattern in rule.patterns):
+                if rule.description not in seen:
+                    red_flags.append(rule.description)
+                    seen.add(rule.description)
 
         # Check critical flags next (highest priority).
         # Denied findings ("no chest pain") must never raise a red flag.
-        for pattern, description in self.CRITICAL_RED_FLAGS.items():
-            if search_unnegated(pattern, searchable_text, re.IGNORECASE):
-                if description not in seen:
-                    red_flags.append(description)
-                    seen.add(description)
-        
+        for rule in self.CRITICAL_RED_FLAGS.values():
+            if any(search_unnegated(p, searchable_text, re.IGNORECASE) for p in rule.patterns):
+                if rule.description not in seen:
+                    red_flags.append(rule.description)
+                    seen.add(rule.description)
+
         # Then check concerning flags
-        for pattern, description in self.CONCERNING_FLAGS.items():
-            if search_unnegated(pattern, searchable_text, re.IGNORECASE):
-                if description not in seen:
-                    red_flags.append(description)
-                    seen.add(description)
+        for rule in self.CONCERNING_FLAGS.values():
+            if any(search_unnegated(p, searchable_text, re.IGNORECASE) for p in rule.patterns):
+                if rule.description not in seen:
+                    red_flags.append(rule.description)
+                    seen.add(rule.description)
         
         return red_flags
 

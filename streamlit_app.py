@@ -266,19 +266,14 @@ with st.sidebar:
 
     st.divider()
     st.subheader("📍 Your Location")
-    location = st.text_input("City / ZIP code", placeholder="e.g. New York, NY or 10001")
-    if st.button("📍 Detect My Location", use_container_width=True):
-        st.info("Allow browser location access when prompted, then refresh.")
-        st.markdown("""
-            <script>
-            navigator.geolocation.getCurrentPosition(function(pos) {
-                const lat = pos.coords.latitude;
-                const lon = pos.coords.longitude;
-                const input = window.parent.document.querySelector('input[aria-label="City / ZIP code"]');
-                if (input) input.value = lat + ',' + lon;
-            });
-            </script>
-        """, unsafe_allow_html=True)
+    location = st.text_input("City / ZIP code",
+                             placeholder="e.g. New York, NY or 10001",
+                             help="Typed by you — never read from your device.")
+    st.caption(
+        "🔒 **Privacy:** the app does not request browser or device location. "
+        "Only the city or ZIP code you type is used, only to suggest nearby "
+        "clinics and to build the map links you choose to open."
+    )
 
     if st.session_state.is_guest:
         st.divider()
