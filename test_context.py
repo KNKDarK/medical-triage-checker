@@ -375,6 +375,20 @@ class TestHelperContracts:
         start = text.index("chest pain")
         assert context(text, start, start + len("chest pain")).temporality == TEMPORALITY_CURRENT
 
+    def test_a_possessive_next_to_the_finding_marks_someone_else(self):
+        """'his chest pain' - the cue is the phrase's own possessive."""
+        entities = extract_medical_entities("his chest pain started today")
+        assert entities["experiencer"] == "other"
+        assert subject_label(entities) == SUBJECT_OTHER
+
+    def test_a_skipped_match_does_not_stop_the_scan(self):
+        """A historical first mention must not hide an active second one."""
+        found = search_asserted(
+            "chest pain", "history of chest pain, but chest pain started today"
+        )
+        assert found is not None
+        assert found.start() > 0
+
     def test_search_asserted_skips_history_and_hypotheticals(self):
         assert search_asserted("seizure", "I had a seizure as a child") is None
         assert search_asserted("stroke", "could this be a stroke?") is None

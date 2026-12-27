@@ -41,11 +41,12 @@ Known limitations, all of which err towards reporting the symptom:
 * A denial that lists several symptoms with commas ("no nausea, vomiting or
   diarrhea") only negates the first item.
 * A bare "not" negates any later symptom in the same clause, including when it
-  belongs to a verb rather than a finding: "I could not sleep because of chest
-  pain" denies the chest pain. Telling the two apart needs part-of-speech
-  knowledge, and the obvious fix (treating "because"/"since" as clause breaks)
-  would re-assert real denials such as "no fever because I took paracetamol".
-  Tracked as an xfail in ``test_negation.py`` and recorded in DIVERGENCES.md.
+  belongs to a verb rather than a finding. One exception is spelled out: a
+  functional-impact verb ("couldn't sleep", "unable to walk") followed by a
+  causal connector ("because of", "due to") ends the denial, so "I could not
+  sleep because of chest pain" reports the chest pain. Any other "not <verb>"
+  ("he did not rest and has chest pain") still denies the later finding -
+  tracked as an xfail in ``test_negation.py`` and recorded in DIVERGENCES.md.
 
 Dependency-free (standard library only).
 """
@@ -93,6 +94,23 @@ _PSEUDO_NEGATION = re.compile(
     re.IGNORECASE,
 )
 
+# "I couldn't sleep because of chest pain" is about the chest pain, not a denial
+# of it. The cue belongs to a functional-impact verb, and a causal connector
+# separates that clause from the finding, so the denial stops there.
+_FUNCTIONAL_IMPACT = re.compile(
+    r"\b(?:can(?:no|')?t|cannot|could(?:n['\u2019]t|\s+not)|unable\s+to"
+    r"|not\s+able\s+to|did(?:n['\u2019]t|\s+not)|do(?:n['\u2019]t|\s+not)"
+    r"|does(?:n['\u2019]t|\s+not))\s+"
+    r"(?:sleep|eat|drink|walk|work|breathe|lie\s+flat|stand|sit|move)\b",
+    re.IGNORECASE,
+)
+
+#: The connectors that end a functional-impact denial ("because of", "due to").
+_CAUSAL_CONNECTOR = re.compile(
+    r"\b(?:because\s+of|because|due\s+to|from|as\s+a\s+result\s+of)\b",
+    re.IGNORECASE,
+)
+
 # Denial that follows the matched phrase, e.g. "chest pain is absent".
 _POSTFIX_DENIAL = re.compile(
     r"\A\s*(?:is\s+|was\s+|are\s+|were\s+)?(?:absent|negative|none"
@@ -108,6 +126,23 @@ def _scope_window(text: str, start: int) -> str:
     if boundaries:
         window = window[boundaries[-1].end():]
     return window
+
+
+def _functional_impact_denial(window: str) -> bool:
+    """
+    True when the clause denies a *function*, then explains the finding.
+
+    "I could not sleep because of chest pain" must not deny the chest pain, and
+    the cheap fix - treating "because"/"since" as clause breaks - would re-assert
+    real denials such as "no fever because I took paracetamol". So the escape
+    hatch is deliberately narrow: the cue has to belong to a functional-impact
+    verb from ``_FUNCTIONAL_IMPACT`` *and* a causal connector has to follow it
+    inside the same window.
+    """
+    impact = _FUNCTIONAL_IMPACT.search(window)
+    if not impact:
+        return False
+    return _CAUSAL_CONNECTOR.search(window[impact.end():]) is not None
 
 
 def is_negated(text: str, start: int, end: Optional[int] = None) -> bool:
@@ -129,7 +164,13 @@ def is_negated(text: str, start: int, end: Optional[int] = None) -> bool:
     window = _scope_window(text, start)
     if _PSEUDO_NEGATION.search(window):
         return False
-    if _NEGATION_CUE.search(window):
+
+    cue = _NEGATION_CUE.search(window)
+    if cue and _functional_impact_denial(window):
+        # "I couldn't sleep because of chest pain" - the denial belongs to the
+        # functional-impact verb, and the causal connector ends its reach.
+        cue = None
+    if cue:
         return True
 
     if end is not None:
@@ -289,6 +330,14 @@ _HYPOTHETICAL = re.compile(
 
 _FIRST_PERSON = re.compile(r"\b(?:i|me|my|mine|myself)\b", re.IGNORECASE)
 
+#: Someone else introduced *after* the finding: "chest pain in my mother",
+#: "a cough for my son". "chest pain in my chest" is not here - "my chest" is the
+#: person typing.
+_POSTFIX_OTHER = re.compile(
+    r"\b(?:in|for|of|on|with)\s+(?:my|his|her|their|our)\s+" + _RELATION_NOUN + r"\b",
+    re.IGNORECASE,
+)
+
 
 def _scope_window_after(text: str, end: int, limit: int = 60) -> str:
     """Return the part of ``text`` after ``end`` inside the current clause."""
@@ -358,9 +407,11 @@ def context(text: str, start: int, end: Optional[int] = None) -> Context:
     # "my mother" the relation noun is the phrase.
     probe = before + " " + (text[start:end] if end is not None else "")
 
+    other_person = (
+        _other_person_in(probe, text[:start]) or _POSTFIX_OTHER.search(after) is not None
+    )
     return Context(
-        experiencer=(EXPERIENCER_OTHER if _other_person_in(probe, text[:start])
-                     else EXPERIENCER_PATIENT),
+        experiencer=(EXPERIENCER_OTHER if other_person else EXPERIENCER_PATIENT),
         temporality=temporality,
         certainty=certainty,
     )

@@ -235,7 +235,7 @@ Covered by `test_negation.py::test_boundary_ends_the_negation_scope`, the
 test and a Hypothesis property. This is the only production change the exercise
 made.
 
-### Finding B (open, needs a decision): bare "not" denies the rest of the clause
+### Finding B (partly fixed, one variant open): bare "not" denies the clause
 
 ```
 "I could not sleep because of chest pain"   -> chest pain NEGATED, EMERGENCY -> UNDETERMINED
@@ -257,11 +257,23 @@ a de-escalation, so it matters more than Finding A. It is **not** patched here:
   for breathing, and the absent-normal-function table is matched with negation
   disabled entirely, so "not breathing" still escalates.
 
-It is pinned as a strict `xfail` in `test_negation.py`, so fixing it fails the
-suite until the marker and this section are removed. Recommended fix: a reviewed
-list of ability/cognition verbs ("could not sleep", "not able to walk") whose
-clause is treated as asserted, or a proper ConText-style negation with a
-finding-level cue scope.
+**Fixed for the functional-impact case.** A functional-impact verb
+("can't / couldn't / didn't / unable to" + "sleep / eat / drink / walk / work /
+breathe / lie flat / stand / sit / move") followed by a causal connector
+("because of", "because", "due to", "from") now ends the denial, so
+`"I could not sleep because of chest pain"` reports the chest pain and routes
+EMERGENCY. The escape hatch is deliberately narrow - the cue has to belong to one
+of those verbs *and* a connector has to follow it in the same clause - so real
+denials survive: `"no chest pain because of the fall"`,
+`"no fever because I took paracetamol"` and `"couldn't sleep, no chest pain"` all
+stay denied (negative controls in `test_negation.py`).
+
+**Still open:** the general case, `"he did not rest and has chest pain"`, where
+the "not" belongs to a verb but the connector is not causal. It stays a strict
+`xfail` in `test_negation.py`, so fixing it fails the suite until the marker and
+this section are removed. Recommended fix: a reviewed list of ability/cognition
+verbs whose clause is treated as asserted, or a proper finding-level negation
+scope.
 
 
 ## 7. Free-text vitals and ConText: implemented, not clinically verified
@@ -325,3 +337,36 @@ been read by a clinician.
      mentions a temperature twice uses the first.
 5. **The flag list itself.** `pain 8-9/10 -> URGENT` remains the one deliberate
    de-escalation recorded in section 5, and it now also applies to free text.
+
+### Third run: the ConText layer (181 mutants)
+
+`negation.py` grew from three functions to seven (`_scope_window`,
+`_scope_window_after`, `context`, `document_experiencer`, `_other_person_in`,
+`is_negated`, `search_asserted`), and the functional-impact exception added one
+more branch. mutmut produces **181 mutants**; the run kills **169** and leaves
+**12**, every one of them equivalent:
+
+| Survivor(s) | Why it is equivalent |
+| --- | --- |
+| `is_negated` postfix window `end + 25` -> `26` | The longest realistic tail is `" are absent"`; reaching 26 needs 19 characters of whitespace padding. Known from the first run. |
+| `_scope_window_after` forward window `60` -> `61` | Same argument: a clause boundary or the end of the text always arrives first. |
+| `is_negated` `cue = None` -> `""` | Both are falsy; the branch below is `if cue:`. |
+| `_other_person_in` `if not clause: return False` -> `True` | Unreachable: `context()` always builds the probe as `before + " " + phrase`, so it is never empty. |
+| `_other_person_in` `earlier_text or ""` -> `"XXXX"` | A placeholder with no cue in it. |
+| `context` forward window from `start` instead of `end` | Only differs if a time or certainty cue sits *inside* the matched phrase, and no symptom or red-flag pattern contains one. |
+| `context` joins before/after with `"XX XX"` | Only breaks a cue that straddles the finding itself. |
+| `context` probe placeholder `""` -> `"XXXX"` when `end` is missing | Neither carries a cue. |
+| `search_asserted` default `flags=0` -> `1` | `1` is `re.TEMPLATE`, not `re.IGNORECASE`; no matching difference for any pattern here. |
+| `search_asserted` drops `end` from its `context()` call (x3) | Every other-person cue used in the repo sits *before* the finding (`"his lips"`, `"in my mother"`), so the phrase itself never decides the tag. |
+
+Four real gaps this run exposed, each now pinned:
+
+* `Context.to_dict()` and the default `Context()` were untested, so mutants
+  survived on the object whose output reaches the UI and the handoff.
+* A finding in the **first** word position lost its time expression
+  (`"seizure as a child"`): nothing asserted that a cue after the first word
+  counts.
+* `context()` / `search_asserted()` with a like-for-like second mention: a
+  historical first match must not stop the scan (`continue` vs `break`).
+* `"his chest pain"` - the possessive *inside* the matched phrase - was untested,
+  so a mutant that dropped the phrase from the experiencer probe survived.

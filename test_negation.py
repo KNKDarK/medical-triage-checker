@@ -132,20 +132,53 @@ def test_pseudo_negation_with_curly_apostrophe():
     assert is_negated(text, text.index(SYMPTOM)) is False
 
 
+@pytest.mark.parametrize("text", [
+    "I could not sleep because of chest pain",
+    "I couldn't sleep because of chest pain",
+    "I can't eat because of chest pain",
+    "I can't walk due to chest pain",
+    "she is unable to lie flat because of chest pain",
+    "they couldn't work from the chest pain",
+])
+def test_a_functional_impact_clause_does_not_deny_the_cause(text):
+    """
+    "I could not sleep because of chest pain" reports the chest pain.
+
+    The cue belongs to the functional-impact verb, and the causal connector ends
+    its reach. Before the fix this denied the chest pain and the tier dropped
+    from EMERGENCY to UNDETERMINED.
+    """
+    assert search_unnegated(SYMPTOM, text) is not None
+
+
+@pytest.mark.parametrize("text", [
+    # A real denial after the functional clause is still a denial.
+    "couldn't sleep, no chest pain",
+    # A causal connector must not un-deny a plain denial.
+    "no chest pain because of the fall",
+    "no fever because I took paracetamol",
+    "denies chest pain due to the tablets",
+])
+def test_a_real_denial_survives_the_functional_impact_exception(text):
+    """The escape hatch is narrow: it must not flip denials into findings."""
+    symptom = "fever" if "fever" in text else SYMPTOM
+    assert is_negated(text, text.index(symptom)) is True
+    assert search_unnegated(symptom, text) is None
+
+
 @pytest.mark.xfail(
     strict=True,
     reason=(
-        "Known limitation, not yet fixed: bare 'not' negates any later symptom in "
-        "the same clause, so 'I could not sleep because of chest pain' denies the "
-        "chest pain and the tier drops from EMERGENCY to UNDETERMINED. Fixing it "
-        "means telling 'not <verb>' from 'not <finding>' (a PART-OF-SPEECH "
-        "decision, not a boundary), so it is reported for review instead of "
-        "patched here. When this starts passing, delete the marker and the entry "
-        "in DIVERGENCES.md."
+        "Still open, and a different defect from the functional-impact fix: a "
+        "bare 'not' with a non-causal connector ('and') still negates the later "
+        "symptom, so 'he did not rest and has chest pain' denies the chest pain "
+        "and the tier drops from EMERGENCY to UNDETERMINED. Telling 'not <verb>' "
+        "from 'not <finding>' in general needs part-of-speech knowledge, so it is "
+        "reported for review rather than guessed at. When this starts passing, "
+        "delete the marker and the entry in DIVERGENCES.md."
     ),
 )
 @pytest.mark.parametrize("text", [
-    "I could not sleep because of chest pain",
     "he did not rest and has chest pain",
 ])
 def test_bare_not_before_a_verb_does_not_deny_a_later_symptom(text):
