@@ -9,19 +9,28 @@ CARE TIERS:
 - URGENT: Clinical evaluation needed within 4-24 hours
 - NON-URGENT: Stable, can schedule outpatient care
 - HOME-CARE: Minor, self-limiting issue, can manage at home
+- UNDETERMINED: Not enough (or not recognised) information to assign a tier.
+  This is deliberately NOT HOME-CARE: absence of a recognised red flag is not
+  evidence of a minor illness, and "when in doubt, route up" must never turn
+  into "when in doubt, reassure".
 
 PHILOSOPHY: "When in doubt, route up" - Conservative approach prioritizes safety.
 """
 
 import json
+import re
 from typing import Dict, List, Optional, Any
 from dataclasses import dataclass, asdict, field
+
+from negation import search_unnegated
+from medical_entity_extractor import validate_extracted_entities
+from clinical_risk_assessment import validate_risk_assessment
 
 
 @dataclass
 class TriageDecision:
     """Structured output for triage routing decision."""
-    care_tier: str  # "EMERGENCY" | "URGENT" | "NON-URGENT" | "HOME-CARE"
+    care_tier: str  # "EMERGENCY" | "URGENT" | "NON-URGENT" | "HOME-CARE" | "UNDETERMINED"
     clinical_justification: str
     immediate_actions: List[str] = field(default_factory=list)
     patient_facing_message: str = ""
@@ -53,7 +62,9 @@ class ClinicalTriageRouter:
         
         # Respiratory emergencies
         'severe_respiratory': {
-            'keywords': ['severe respiratory distress', 'unable to breathe', 'critical respiratory', 'stridor'],
+            'keywords': ['severe respiratory distress', 'unable to breathe',
+                         'cannot breathe', "can't breathe", 'can not breathe',
+                         'gasping', 'critical respiratory', 'stridor'],
             'justification': 'Severe respiratory compromise requires immediate airway management',
             'actions': ['Call 911 immediately',
                        'Sit upright to ease breathing',
@@ -143,7 +154,9 @@ class ClinicalTriageRouter:
     # These presentations need medical evaluation within hours
     URGENT_CRITERIA = {
         'moderate_chest_pain': {
-            'keywords': ['chest pain', 'moderate breathing difficulty', 'abnormal vitals'],
+            'keywords': ['chest pain', 'moderate breathing difficulty',
+                         'shortness of breath', 'difficulty breathing',
+                         'breathlessness', 'abnormal vitals'],
             'require_exclusion': ['chest_pain', 'severe_respiratory'],  # Don't double-count emergencies
             'justification': 'Moderate chest pain or respiratory symptoms require urgent evaluation',
             'actions': ['Go to urgent care or ER within 1-2 hours',
@@ -272,6 +285,38 @@ class ClinicalTriageRouter:
         },
     }
 
+    # UNDETERMINED ROUTING CRITERIA
+    # Used when the input carries no usable clinical signal, or when nothing in
+    # the criteria tables matches. Never silently downgrade to HOME-CARE.
+    UNDETERMINED_CRITERIA = {
+        'insufficient_data': {
+            'keywords': [],
+            'justification': 'Insufficient clinical information to assign a safe care tier',
+            'actions': [
+                'Collect a fuller history: onset, duration, severity, associated symptoms',
+                'Measure vital signs (temperature, heart rate, SpO2, blood pressure) if possible',
+                'Contact a clinician now if any red flag develops (chest pain, breathlessness, '
+                'fainting, heavy bleeding, one-sided weakness or speech difficulty)',
+            ],
+            'patient_message': 'We could not work out a safe care recommendation from what was entered. '
+                               'That is not the same as "nothing is wrong". Please add more detail about your '
+                               'symptoms, or contact a healthcare professional if you are worried or getting worse.',
+        },
+        'no_criteria_match': {
+            'keywords': [],
+            'justification': 'No red flag or triage criterion matched the available information; '
+                             'a care tier cannot be assigned from this input',
+            'actions': [
+                'Do not treat this as reassurance - the information may be incomplete or unusual',
+                'Gather more detail (onset, duration, severity, associated symptoms, vitals)',
+                'Escalate to a clinician for any worsening symptom',
+            ],
+            'patient_message': 'The information entered did not match any of our triage rules, so we cannot give '
+                               'a safe recommendation. Please describe your symptoms in more detail, or speak to a '
+                               'healthcare professional if you are concerned.',
+        },
+    }
+
     def __init__(self):
         """Initialize the triage router."""
         pass
@@ -292,7 +337,23 @@ class ClinicalTriageRouter:
         """
         # CONSERVATIVE ROUTING: Check emergency first, then urgent, etc.
         # "When in doubt, route up"
-        
+
+        # Step 0: Validate inputs so malformed data fails loudly instead of
+        # silently routing (e.g. symptoms_found as a bare string used to be
+        # iterated character by character and returned HOME-CARE).
+        extracted_entities = validate_extracted_entities(extracted_entities)
+        risk_assessment = validate_risk_assessment(risk_assessment)
+        additional_vitals = self._normalise_vitals(additional_vitals)
+
+        # Step 0b: No usable clinical data at all -> UNDETERMINED, never HOME-CARE.
+        if not self._has_sufficient_data(extracted_entities, additional_vitals):
+            return self._create_decision(
+                'UNDETERMINED',
+                self.UNDETERMINED_CRITERIA['insufficient_data'],
+                extracted_entities,
+                risk_assessment
+            )
+
         # Step 1: Check for RED FLAGS from risk assessment (strongest signal)
         if risk_assessment.get('red_flags_present') and len(risk_assessment['red_flags_present']) > 0:
             red_flags = risk_assessment['red_flags_present']
@@ -350,10 +411,22 @@ class ClinicalTriageRouter:
                 risk_assessment
             )
         
-        # Step 6: Default to HOME-CARE if minimal symptoms
+        # Step 6: HOME-CARE only when the minor-symptom criteria actually match.
+        # Falling through to HOME-CARE for unrecognised input would turn
+        # "when in doubt, route up" into "when in doubt, reassure".
+        home_care_match = self._check_criteria_match(searchable_text, self.HOME_CARE_CRITERIA)
+        if home_care_match:
+            return self._create_decision(
+                'HOME-CARE',
+                home_care_match,
+                extracted_entities,
+                risk_assessment
+            )
+
+        # Step 7: Nothing matched -> UNDETERMINED (explicit, auditable).
         return self._create_decision(
-            'HOME-CARE',
-            self.HOME_CARE_CRITERIA['minor_symptoms'],
+            'UNDETERMINED',
+            self.UNDETERMINED_CRITERIA['no_criteria_match'],
             extracted_entities,
             risk_assessment
         )
@@ -389,27 +462,90 @@ class ClinicalTriageRouter:
         return ' '.join(text_parts).lower()
 
     def _check_criteria_match(self, searchable_text: str, criteria_dict: Dict) -> Optional[Dict]:
-        """Check if any criteria in dictionary matches the text."""
-        import re
-        
+        """
+        Return the first criteria entry whose keyword appears in the text.
+
+        Matching is word-bounded, negation-aware ("no chest pain" does not match
+        the "chest pain" keyword) and honours ``require_exclusion``: if any
+        exclusion term is present, the keyword hit is discarded.
+        """
         for category, criteria in criteria_dict.items():
             keywords = criteria.get('keywords', [])
-            
+            exclusions = criteria.get('require_exclusion', []) or []
+
             for keyword in keywords:
-                # Use word boundaries for better matching to avoid partial matches
-                # e.g., "pain" should not match "chronic stable pain"
+                # Word boundaries avoid partial matches (e.g. "pain" in "painting").
                 pattern = r'\b' + re.escape(keyword.lower()) + r'\b'
-                if re.search(pattern, searchable_text):
-                    # Check if we should exclude based on other criteria
-                    if 'require_exclusion' in criteria:
-                        should_exclude = False
-                        for exclusion_key in criteria['require_exclusion']:
-                            # For now, simple check - could be enhanced
-                            pass
-                    
-                    return criteria
-        
+                if not search_unnegated(pattern, searchable_text):
+                    continue
+
+                if exclusions and self._has_exclusion_term(searchable_text, exclusions):
+                    # e.g. HOME-CARE "mild" must not win when "severe" is present.
+                    continue
+
+                return criteria
+
         return None
+
+    def _has_exclusion_term(self, searchable_text: str, exclusions: List[str]) -> bool:
+        """
+        Return True when any exclusion term is asserted in the text.
+
+        ``require_exclusion`` entries are either other criteria *category names*
+        ("severe_respiratory", "chest_pain") or plain words ("severe", "acute").
+        Category names are resolved to that category's keywords; plain words are
+        matched literally. Previously the whole block was a no-op, so a
+        HOME-CARE "mild" hit could win even when "severe" was also present.
+        """
+        all_criteria = {}
+        all_criteria.update(self.EMERGENCY_CRITERIA)
+        all_criteria.update(self.URGENT_CRITERIA)
+        all_criteria.update(self.NON_URGENT_CRITERIA)
+        all_criteria.update(self.HOME_CARE_CRITERIA)
+
+        for exclusion in exclusions:
+            category = all_criteria.get(exclusion)
+            terms = category.get('keywords', []) if category else [exclusion.replace('_', ' ')]
+            if not terms:
+                continue
+            alternation = '|'.join(re.escape(term.lower()) for term in terms)
+            pattern = r'\b(?:' + alternation + r')\b'
+            if search_unnegated(pattern, searchable_text):
+                return True
+        return False
+
+    def _normalise_vitals(self, additional_vitals: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        Validate the optional vitals dict.
+
+        Only measured values are kept; ``None``/blank entries are dropped so the
+        engine never treats an unmeasured vital as observed.
+        """
+        if additional_vitals is None:
+            return {}
+        if not isinstance(additional_vitals, dict):
+            raise TypeError(
+                "additional_vitals must be a dict, got "
+                f"{type(additional_vitals).__name__}"
+            )
+        return {
+            key: value
+            for key, value in additional_vitals.items()
+            if value is not None and str(value).strip() != ""
+        }
+
+    def _has_sufficient_data(self, extracted_entities: Dict[str, Any],
+                             additional_vitals: Dict[str, Any]) -> bool:
+        """Return True when there is at least one usable clinical data point."""
+        if extracted_entities.get('symptoms_found'):
+            return True
+        if (extracted_entities.get('chief_complaint') or '').strip():
+            return True
+        if extracted_entities.get('age') is not None:
+            return True
+        if additional_vitals:
+            return True
+        return False
 
     def _create_decision(self, care_tier: str, criteria: Dict,
                         extracted_entities: Dict[str, Any],

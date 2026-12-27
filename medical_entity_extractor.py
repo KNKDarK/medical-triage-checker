@@ -10,12 +10,17 @@ Analyzes raw, messy narrative from patients/caregivers and extracts:
 
 GUARDRAIL: Extracts ONLY what is explicitly stated. 
 Does NOT interpret, diagnose, or assign severity.
+
+Denied symptoms are extracted separately (``negated_symptoms``) so that
+downstream risk/triage code never treats "no chest pain" as chest pain.
 """
 
 import re
 import json
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Tuple
 from dataclasses import dataclass, asdict
+
+from negation import is_negated
 
 
 @dataclass
@@ -27,12 +32,15 @@ class MedicalEntity:
     symptoms_found: List[str] = None
     timeline_onset: str = ""
     aggravating_or_alleviating_factors: List[str] = None
+    negated_symptoms: List[str] = None
 
     def __post_init__(self):
         if self.symptoms_found is None:
             self.symptoms_found = []
         if self.aggravating_or_alleviating_factors is None:
             self.aggravating_or_alleviating_factors = []
+        if self.negated_symptoms is None:
+            self.negated_symptoms = []
 
     def to_json(self) -> str:
         """Convert to JSON string."""
@@ -120,7 +128,7 @@ class MedicalEntityExtractor:
         r'\bskin\s+discoloration\b': 'skin discoloration',
         
         # Other
-        r'\ball(?:ergy|ergic)?\b': 'allergic reaction',
+        r'\ballerg(?:y|ic)\b': 'allergic reaction',
         r'\bhives\b': 'hives',
     }
 
@@ -192,8 +200,8 @@ class MedicalEntityExtractor:
         # Extract chief complaint (first sentence or opening clause)
         entity.chief_complaint = self._extract_chief_complaint(narrative)
         
-        # Extract symptoms
-        entity.symptoms_found = self._extract_symptoms(narrative_lower)
+        # Extract symptoms (asserted vs explicitly denied)
+        entity.symptoms_found, entity.negated_symptoms = self._split_symptoms(narrative_lower)
         
         # Extract timeline/onset
         entity.timeline_onset = self._extract_timeline(narrative_lower)
@@ -267,15 +275,39 @@ class MedicalEntityExtractor:
         return ""
 
     def _extract_symptoms(self, text: str) -> List[str]:
-        """Extract all mentioned symptoms."""
-        symptoms = set()
-        
+        """Extract all asserted (non-negated) symptoms."""
+        asserted, _ = self._split_symptoms(text)
+        return asserted
+
+    def _extract_negated_symptoms(self, text: str) -> List[str]:
+        """Extract symptoms the narrative explicitly denies."""
+        _, negated = self._split_symptoms(text)
+        return negated
+
+    def _split_symptoms(self, text: str) -> Tuple[List[str], List[str]]:
+        """
+        Split symptom mentions into asserted and denied.
+
+        A mention is denied when it falls inside a negation scope, e.g.
+        "no chest pain", "denies fever", "without nausea".
+
+        Returns:
+            (asserted_symptoms, negated_symptoms), both sorted and de-duplicated.
+        """
+        asserted = set()
+        negated = set()
+
         for pattern, normalized in self.symptom_patterns.items():
-            matches = pattern.finditer(text)
-            for match in matches:
-                symptoms.add(normalized)
-        
-        return sorted(list(symptoms))
+            for match in pattern.finditer(text):
+                if is_negated(text, match.start(), match.end()):
+                    negated.add(normalized)
+                else:
+                    asserted.add(normalized)
+
+        # A symptom that is both asserted and denied somewhere in the narrative
+        # is treated as asserted: never silently drop a reported symptom.
+        negated -= asserted
+        return sorted(asserted), sorted(negated)
 
     def _extract_timeline(self, text: str) -> str:
         """Extract timeline/onset information."""
@@ -332,6 +364,106 @@ class MedicalEntityExtractor:
                 unique_factors.append(f)
         
         return unique_factors[:10]  # Limit to 10 factors
+
+
+ENTITY_LIST_FIELDS = (
+    "symptoms_found",
+    "aggravating_or_alleviating_factors",
+    "negated_symptoms",
+)
+
+ENTITY_TEXT_FIELDS = ("chief_complaint", "timeline_onset")
+
+
+def validate_extracted_entities(extracted_entities: Dict[str, Any],
+                                source: str = "extracted_entities") -> Dict[str, Any]:
+    """
+    Validate and normalise an extracted-entities dictionary.
+
+    Every module boundary (risk assessment, triage routing, the UI's
+    "paste JSON" box) calls this so a malformed payload raises a clear error
+    instead of silently producing a wrong care tier. For example
+    ``{"symptoms_found": "chest pain"}`` used to be iterated character by
+    character and routed as HOME-CARE.
+
+    Args:
+        extracted_entities: Dict shaped like ``MedicalEntity.to_dict()``.
+        source: Name used in error messages.
+
+    Returns:
+        Dict with all known fields present, list fields cleaned (blank entries
+        removed), ``age`` coerced to int, ``sex`` lower-cased.
+        Unknown keys are preserved untouched.
+
+    Raises:
+        TypeError: If the payload or a field has the wrong type.
+        ValueError: If ``age`` is outside 0-150.
+    """
+    if not isinstance(extracted_entities, dict):
+        raise TypeError(
+            f"{source} must be a dict, got {type(extracted_entities).__name__}"
+        )
+
+    normalised: Dict[str, Any] = {}
+
+    for field_name in ENTITY_LIST_FIELDS:
+        value = extracted_entities.get(field_name, [])
+        if value is None:
+            value = []
+        if isinstance(value, str):
+            raise TypeError(
+                f"{source}['{field_name}'] must be a list of strings, "
+                "got a single string"
+            )
+        if not isinstance(value, (list, tuple)):
+            raise TypeError(
+                f"{source}['{field_name}'] must be a list of strings, "
+                f"got {type(value).__name__}"
+            )
+        cleaned = []
+        for item in value:
+            if not isinstance(item, str):
+                raise TypeError(
+                    f"{source}['{field_name}'] items must be strings, "
+                    f"got {type(item).__name__}"
+                )
+            if item.strip():
+                cleaned.append(item.strip())
+        normalised[field_name] = cleaned
+
+    for field_name in ENTITY_TEXT_FIELDS:
+        value = extracted_entities.get(field_name, "")
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise TypeError(
+                f"{source}['{field_name}'] must be a string, "
+                f"got {type(value).__name__}"
+            )
+        normalised[field_name] = value.strip()
+
+    age = extracted_entities.get("age")
+    if age is not None:
+        if isinstance(age, bool) or not isinstance(age, (int, float)):
+            raise TypeError(
+                f"{source}['age'] must be an int or None, got {type(age).__name__}"
+            )
+        age = int(age)
+        if not 0 <= age <= 150:
+            raise ValueError(f"{source}['age'] must be between 0 and 150, got {age}")
+    normalised["age"] = age
+
+    sex = extracted_entities.get("sex")
+    if sex is not None and not isinstance(sex, str):
+        raise TypeError(
+            f"{source}['sex'] must be a string or None, got {type(sex).__name__}"
+        )
+    normalised["sex"] = sex.strip().lower() if isinstance(sex, str) and sex.strip() else None
+
+    for key, value in extracted_entities.items():
+        normalised.setdefault(key, value)
+
+    return normalised
 
 
 def extract_medical_entities(narrative: str) -> Dict[str, Any]:

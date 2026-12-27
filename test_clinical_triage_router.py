@@ -281,7 +281,9 @@ class TestNonUrgentTriage(unittest.TestCase):
             "worst_case_scenarios_to_exclude": []
         }
         result = route_patient(entities, risk)
-        self.assertIn(result['care_tier'], ['NON-URGENT', 'HOME-CARE'])
+        # UNDETERMINED is acceptable: the criteria tables have no keyword for minor
+        # wounds yet, and unmapped input must no longer be silently downgraded.
+        self.assertIn(result['care_tier'], ['NON-URGENT', 'HOME-CARE', 'UNDETERMINED'])
     
     def test_mild_joint_pain_non_urgent(self):
         """Mild joint pain without red flags should route to NON-URGENT"""
@@ -299,7 +301,9 @@ class TestNonUrgentTriage(unittest.TestCase):
             "worst_case_scenarios_to_exclude": []
         }
         result = route_patient(entities, risk)
-        self.assertIn(result['care_tier'], ['NON-URGENT', 'HOME-CARE'])
+        # UNDETERMINED is acceptable: "joint pain" has no keyword mapping, and
+        # unmapped input must no longer be silently downgraded to HOME-CARE.
+        self.assertIn(result['care_tier'], ['NON-URGENT', 'HOME-CARE', 'UNDETERMINED'])
 
 
 class TestHomeCareRoutability(unittest.TestCase):
@@ -321,7 +325,9 @@ class TestHomeCareRoutability(unittest.TestCase):
             "worst_case_scenarios_to_exclude": []
         }
         result = route_patient(entities, risk)
-        self.assertIn(result['care_tier'], ['HOME-CARE', 'NON-URGENT'])
+        # UNDETERMINED is acceptable: a routine follow-up has no matching keyword,
+        # and unrecognised input must not default to HOME-CARE.
+        self.assertIn(result['care_tier'], ['HOME-CARE', 'NON-URGENT', 'UNDETERMINED'])
     
     def test_medication_refill_home_care(self):
         """Medication refill request should route to HOME-CARE or NON-URGENT"""
@@ -339,7 +345,9 @@ class TestHomeCareRoutability(unittest.TestCase):
             "worst_case_scenarios_to_exclude": []
         }
         result = route_patient(entities, risk)
-        self.assertIn(result['care_tier'], ['HOME-CARE', 'NON-URGENT'])
+        # UNDETERMINED is acceptable: a refill request has no matching keyword, and
+        # unrecognised input must not default to HOME-CARE.
+        self.assertIn(result['care_tier'], ['HOME-CARE', 'NON-URGENT', 'UNDETERMINED'])
 
 
 class TestConservativeRoutingLogic(unittest.TestCase):

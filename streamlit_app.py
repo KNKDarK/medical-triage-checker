@@ -4,11 +4,21 @@ import re
 import urllib.parse
 import json
 from medtriage import get_db, signup_user, login_user, validate_email
-from medical_entity_extractor import extract_medical_entities
-from clinical_risk_assessment import assess_clinical_risk
+from medical_entity_extractor import extract_medical_entities, validate_extracted_entities
+from clinical_risk_assessment import (
+    assess_checklist_symptoms,
+    assess_clinical_risk,
+    build_vitals,
+)
 from clinical_triage_router import route_patient
 
 GUEST_LIMIT = 2
+
+
+def format_vital(value, unit=""):
+    """Render a possibly-unmeasured vital sign without implying a measurement."""
+    return "not measured" if value is None else f"{value}{unit}"
+
 
 st.set_page_config(page_title="MedTriage Pro+", page_icon="🏥", layout="wide")
 
@@ -204,13 +214,18 @@ with st.sidebar:
     gender = st.selectbox("Gender", ["Select", "Male", "Female", "Other"])
 
     st.subheader("🩺 Vitals")
+    st.caption("Leave a field blank if it was not measured — blanks are never scored.")
     c1, c2 = st.columns(2)
     with c1:
-        temp = st.number_input("Temp (°F)", 90.0, 110.0, 98.6, 0.1)
-        hr = st.number_input("Heart Rate (bpm)", 20, 250, 75, 1)
+        temp = st.number_input("Temp (°F)", 90.0, 110.0, value=None, step=0.1,
+                               placeholder="Not measured")
+        hr = st.number_input("Heart Rate (bpm)", 20, 250, value=None, step=1,
+                             placeholder="Not measured")
     with c2:
-        spo2 = st.number_input("SpO₂ (%)", 50, 100, 98, 1)
-        sbp = st.number_input("Systolic BP (mmHg)", 60, 260, 120, 1)
+        spo2 = st.number_input("SpO₂ (%)", 50, 100, value=None, step=1,
+                               placeholder="Not measured")
+        sbp = st.number_input("Systolic BP (mmHg)", 60, 260, value=None, step=1,
+                              placeholder="Not measured")
 
     st.subheader("📋 History")
     preexisting = st.multiselect("Pre-existing Conditions", [
@@ -302,64 +317,35 @@ with tab_pain:
     ])
 
 all_symptoms = emergency_sym + general + respiratory + digestive + neuro + skin
-has_any_symptom = bool(all_symptoms or pain_level > 0 or pain_loc)
 
-red_flags, yellow_flags = [], []
-is_emergency = False
-needs_doctor = False
-triage_label = "NONE"
-severity_score = 0
+# All checklist scoring lives in clinical_risk_assessment.assess_checklist_symptoms
+# so it is pure, tested, and cannot drift from the documented thresholds.
+_checklist = assess_checklist_symptoms(
+    age=age,
+    temperature_f=temp,
+    heart_rate=hr,
+    spo2=spo2,
+    systolic_bp=sbp,
+    pain_level=pain_level,
+    pain_locations=pain_loc,
+    duration_days=duration,
+    preexisting_conditions=preexisting,
+    emergency_symptoms=emergency_sym,
+    general_symptoms=general,
+    respiratory_symptoms=respiratory,
+    digestive_symptoms=digestive,
+    neuro_symptoms=neuro,
+    skin_symptoms=skin,
+)
 
-if has_any_symptom:
-    if temp >= 103:    red_flags.append(f"Very high fever ({temp}°F)")
-    elif temp >= 100.4: yellow_flags.append(f"Elevated temperature ({temp}°F)")
-    if hr > 120 or hr < 50: red_flags.append(f"Critical heart rate ({hr} bpm)")
-    elif hr > 100 or hr < 60: yellow_flags.append(f"Abnormal heart rate ({hr} bpm)")
-    if spo2 < 90: red_flags.append(f"Critical oxygen level ({spo2}%)")
-    elif spo2 < 95: yellow_flags.append(f"Low oxygen saturation ({spo2}%)")
-    if sbp > 180 or sbp < 80: red_flags.append(f"Critical blood pressure ({sbp} mmHg)")
-    elif sbp > 140 or sbp < 90: yellow_flags.append(f"Elevated blood pressure ({sbp} mmHg)")
-
-    if pain_level >= 8: red_flags.append(f"Severe pain ({pain_level}/10)")
-    elif pain_level >= 5: yellow_flags.append(f"Significant pain ({pain_level}/10)")
-
-    if "Fever (feeling hot)" in general and temp >= 102:
-        yellow_flags.append("Fever with elevated temperature")
-    if duration >= 7: yellow_flags.append(f"Symptoms persisting {duration} days")
-    if "None" not in preexisting:
-        conds = [c for c in preexisting if c != "None"]
-        yellow_flags.append(f"Pre-existing: {', '.join(conds)}")
-    if "Pregnancy" in preexisting and any(s in emergency_sym for s in ["Chest pain or pressure", "Severe shortness of breath", "Severe bleeding"]):
-        red_flags.append("Pregnancy with critical symptoms")
-
-    crit_symptoms = {"Chest pain or pressure", "Severe shortness of breath",
-                     "Sudden weakness/numbness (one side)", "Difficulty speaking",
-                     "Loss of consciousness", "Severe bleeding",
-                     "Head injury with confusion", "Severe allergic reaction",
-                     "Suicidal thoughts", "Severe abdominal pain", "Seizure"}
-    is_emergency = bool(set(emergency_sym) & crit_symptoms) or bool(red_flags) or pain_level >= 9
-    is_emergency = is_emergency or ("Fainting" in general and age >= 60)
-
-    needs_doctor = (temp >= 102) or len(yellow_flags) >= 3 or duration >= 7
-    needs_doctor = needs_doctor or pain_level >= 5
-    needs_doctor = needs_doctor or "Headache (severe)" in neuro
-    needs_doctor = needs_doctor or ("Signs of infection (redness, warmth)" in skin)
-    needs_doctor = needs_doctor or ("Chest" in pain_loc and pain_level >= 4)
-    needs_doctor = needs_doctor or {"Vomiting", "Diarrhea"}.issubset(set(digestive))
-
-    triage_label = "EMERGENCY" if is_emergency else "NEEDS DOCTOR" if needs_doctor else "HOME CARE"
-
-    score = 0
-    score += min(temp - 97, 15) if temp > 99 else 0
-    score += min((160 - sbp) / 3, 10) if sbp > 140 or sbp < 90 else 0
-    score += min((hr - 70) / 3, 10) if hr > 100 or hr < 60 else 0
-    score += min((100 - spo2) * 2, 10) if spo2 < 95 else 0
-    score += pain_level * 3
-    score += len(red_flags) * 8
-    score += len(yellow_flags) * 4
-    score += len(emergency_sym) * 5
-    score += min(duration, 14)
-    severity_score = min(int(score), 100)
+has_any_symptom = _checklist["has_any_symptom"]
+red_flags = _checklist["red_flags"]
+yellow_flags = _checklist["yellow_flags"]
+is_emergency = _checklist["is_emergency"]
+needs_doctor = _checklist["needs_doctor"]
+triage_label = _checklist["triage_label"]
+severity_score = _checklist["severity_score"]
+unmeasured_vitals = _checklist["unmeasured_vitals"]
 
 HEALTH_TIPS = {
     "EMERGENCY": [
@@ -473,10 +459,12 @@ with tab_report:
         with col1:
             st.subheader("🩺 Vitals Overview")
             vc1, vc2, vc3, vc4 = st.columns(4)
-            vc1.metric("Temp", f"{temp}°F")
-            vc2.metric("HR", f"{hr} bpm")
-            vc3.metric("SpO₂", f"{spo2}%")
-            vc4.metric("BP", f"{sbp} mmHg")
+            vc1.metric("Temp", format_vital(temp, "°F"))
+            vc2.metric("HR", format_vital(hr, " bpm"))
+            vc3.metric("SpO₂", format_vital(spo2, "%"))
+            vc4.metric("BP (systolic)", format_vital(sbp, " mmHg"))
+            if unmeasured_vitals:
+                st.caption("Not measured: " + ", ".join(unmeasured_vitals))
 
             with st.expander("🧾 Symptoms Detail"):
                 cats = [
@@ -568,7 +556,7 @@ with tab_report:
       Duration: {duration} day(s)
 
     VITALS
-      Temp: {temp}°F  |  HR: {hr} bpm  |  SpO₂: {spo2}%  |  BP: {sbp} mmHg
+      Temp: {format_vital(temp, "°F")}  |  HR: {format_vital(hr, " bpm")}  |  SpO₂: {format_vital(spo2, "%")}  |  BP: {format_vital(sbp, " mmHg")} (systolic)
 
     SYMPTOMS
       {symptom_str}
@@ -784,24 +772,36 @@ with tab_risk:
     )
     
     st.markdown("**Optional: Vital Signs**")
+    st.caption("Blank = not measured. Unmeasured vitals are reported as missing data, never assumed normal.")
     col_v1, col_v2, col_v3, col_v4 = st.columns(4)
     with col_v1:
-        temp_risk = st.number_input("Temperature (°F)", 90.0, 110.0, 98.6, 0.1, key="temp_risk")
+        temp_risk = st.number_input("Temperature (°F)", 90.0, 110.0, value=None, step=0.1,
+                                    key="temp_risk", placeholder="Not measured")
     with col_v2:
-        hr_risk = st.number_input("Heart Rate (bpm)", 20, 250, 75, 1, key="hr_risk")
+        hr_risk = st.number_input("Heart Rate (bpm)", 20, 250, value=None, step=1,
+                                  key="hr_risk", placeholder="Not measured")
     with col_v3:
-        spo2_risk = st.number_input("SpO₂ (%)", 50, 100, 98, 1, key="spo2_risk")
+        spo2_risk = st.number_input("SpO₂ (%)", 50, 100, value=None, step=1,
+                                    key="spo2_risk", placeholder="Not measured")
     with col_v4:
-        sbp_risk = st.number_input("Systolic BP (mmHg)", 60, 260, 120, 1, key="sbp_risk")
+        sbp_risk = st.number_input("Systolic BP (mmHg)", 60, 260, value=None, step=1,
+                                   key="sbp_risk", placeholder="Not measured")
     
     if st.button("Assess Clinical Risk", type="primary", use_container_width=True):
         try:
             # Get entities
             if entities_json_input.strip():
                 try:
-                    extracted_ents = json.loads(entities_json_input)
+                    parsed_entities = json.loads(entities_json_input)
                 except json.JSONDecodeError:
                     st.error("Invalid JSON format for entities.")
+                    st.stop()
+                try:
+                    extracted_ents = validate_extracted_entities(
+                        parsed_entities, source="pasted entities JSON"
+                    )
+                except (TypeError, ValueError) as exc:
+                    st.error(f"Invalid entities: {exc}")
                     st.stop()
             elif narrative_for_risk.strip():
                 with st.spinner("Extracting entities from narrative..."):
@@ -810,13 +810,8 @@ with tab_risk:
                 st.error("Please provide either a narrative or extracted entities.")
                 st.stop()
             
-            # Prepare vitals
-            vitals_dict = {
-                "temperature": temp_risk,
-                "heart_rate": hr_risk,
-                "spo2": spo2_risk,
-                "blood_pressure": f"{sbp_risk}/{int(sbp_risk * 0.6)}"  # Simple diastolic estimate
-            }
+            # Prepare vitals (only what was actually measured)
+            vitals_dict = build_vitals(temp_risk, hr_risk, spo2_risk, sbp_risk)
             
             # Assess risk
             with st.spinner("Assessing clinical risk..."):
@@ -899,15 +894,20 @@ with tab_triage:
     )
     
     st.markdown("**Step 2: Optional Vital Signs**")
+    st.caption("Blank = not measured. Unmeasured vitals are reported as missing data, never assumed normal.")
     col_t1, col_t2, col_t3, col_t4 = st.columns(4)
     with col_t1:
-        temp_triage = st.number_input("Temperature (°F)", 90.0, 110.0, 98.6, 0.1, key="temp_triage")
+        temp_triage = st.number_input("Temperature (°F)", 90.0, 110.0, value=None, step=0.1,
+                                      key="temp_triage", placeholder="Not measured")
     with col_t2:
-        hr_triage = st.number_input("Heart Rate (bpm)", 20, 250, 75, 1, key="hr_triage")
+        hr_triage = st.number_input("Heart Rate (bpm)", 20, 250, value=None, step=1,
+                                    key="hr_triage", placeholder="Not measured")
     with col_t3:
-        spo2_triage = st.number_input("SpO₂ (%)", 50, 100, 98, 1, key="spo2_triage")
+        spo2_triage = st.number_input("SpO₂ (%)", 50, 100, value=None, step=1,
+                                      key="spo2_triage", placeholder="Not measured")
     with col_t4:
-        sbp_triage = st.number_input("Systolic BP (mmHg)", 60, 260, 120, 1, key="sbp_triage")
+        sbp_triage = st.number_input("Systolic BP (mmHg)", 60, 260, value=None, step=1,
+                                     key="sbp_triage", placeholder="Not measured")
     
     if st.button("Route Patient to Care Tier", type="primary", use_container_width=True):
         try:
@@ -919,13 +919,8 @@ with tab_triage:
             with st.spinner("Step 1: Extracting medical entities..."):
                 extracted_ents = extract_medical_entities(narrative_for_triage)
             
-            # Step 2: Assess risk
-            vitals_dict_triage = {
-                "temperature": temp_triage,
-                "heart_rate": hr_triage,
-                "spo2": spo2_triage,
-                "blood_pressure": f"{sbp_triage}/{int(sbp_triage * 0.6)}"
-            }
+            # Step 2: Assess risk (only what was actually measured)
+            vitals_dict_triage = build_vitals(temp_triage, hr_triage, spo2_triage, sbp_triage)
             with st.spinner("Step 2: Assessing clinical risk..."):
                 risk_assessment = assess_clinical_risk(extracted_ents, vitals_dict_triage)
             
@@ -941,14 +936,16 @@ with tab_triage:
                 'EMERGENCY': '#d32f2f',
                 'URGENT': '#fbc02d',
                 'NON-URGENT': '#2196f3',
-                'HOME-CARE': '#388e3c'
+                'HOME-CARE': '#388e3c',
+                'UNDETERMINED': '#616161'
             }.get(tier, '#999')
-            
+
             tier_emoji = {
                 'EMERGENCY': '🚨',
                 'URGENT': '⚠️',
                 'NON-URGENT': 'ℹ️',
-                'HOME-CARE': '✅'
+                'HOME-CARE': '✅',
+                'UNDETERMINED': '❔'
             }.get(tier, '•')
             
             st.markdown(f"""
@@ -1014,7 +1011,9 @@ with tab_triage:
         "• 🚨 **EMERGENCY**: Life-threatening → Call 911 / Go to ER NOW\n"
         "• ⚠️ **URGENT**: Serious symptoms → Visit ER/Urgent Care TODAY\n"
         "• ℹ️ **NON-URGENT**: Minor issues → Schedule routine visit\n"
-        "• ✅ **HOME-CARE**: Stable/minor → Manage at home with monitoring\n\n"
+        "• ✅ **HOME-CARE**: Stable/minor → Manage at home with monitoring\n"
+        "• ❔ **UNDETERMINED**: Not enough (or not recognised) information → this is NOT reassurance; "
+        "collect more detail or contact a clinician\n\n"
         "**Philosophy**: 'When in doubt, route UP' — Conservative approach prioritizes patient safety."
     )
     if not has_any_symptom:
