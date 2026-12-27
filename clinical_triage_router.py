@@ -9,19 +9,47 @@ CARE TIERS:
 - URGENT: Clinical evaluation needed within 4-24 hours
 - NON-URGENT: Stable, can schedule outpatient care
 - HOME-CARE: Minor, self-limiting issue, can manage at home
+- UNDETERMINED: Not enough (or not recognised) information to assign a tier.
+  This is deliberately NOT HOME-CARE: absence of a recognised red flag is not
+  evidence of a minor illness, and "when in doubt, route up" must never turn
+  into "when in doubt, reassure".
 
 PHILOSOPHY: "When in doubt, route up" - Conservative approach prioritizes safety.
 """
 
 import json
+import re
 from typing import Dict, List, Optional, Any
 from dataclasses import dataclass, asdict, field
+
+from negation import search_unnegated
+from medical_entity_extractor import validate_extracted_entities
+from clinical_risk_assessment import ClinicalRiskAssessmentEngine, validate_risk_assessment
+from rules import Rule, _criteria_rules
+from text_normalisation import normalise
+
+
+# Total order over care tiers, used to resolve competing matches with max().
+# UNDETERMINED sits above NON-URGENT/HOME-CARE: "we could not tell" must never
+# rank below a reassuring tier.
+TIER_RANK = {
+    "HOME-CARE": 0,
+    "NON-URGENT": 1,
+    "UNDETERMINED": 2,
+    "URGENT": 3,
+    "EMERGENCY": 4,
+}
+
+
+def tier_rank(care_tier: str) -> int:
+    """Return the rank of a care tier (raises KeyError for unknown tiers)."""
+    return TIER_RANK[care_tier]
 
 
 @dataclass
 class TriageDecision:
     """Structured output for triage routing decision."""
-    care_tier: str  # "EMERGENCY" | "URGENT" | "NON-URGENT" | "HOME-CARE"
+    care_tier: str  # "EMERGENCY" | "URGENT" | "NON-URGENT" | "HOME-CARE" | "UNDETERMINED"
     clinical_justification: str
     immediate_actions: List[str] = field(default_factory=list)
     patient_facing_message: str = ""
@@ -40,7 +68,25 @@ class ClinicalTriageRouter:
 
     # EMERGENCY ROUTING CRITERIA
     # Any of these red flags warrant immediate emergency routing
-    EMERGENCY_CRITERIA = {
+    EMERGENCY_CRITERIA = _criteria_rules({
+        # Absent normal function: the *negation* is the finding, not a denial.
+        # "There is no pulse" is a cardiac arrest, not "pulse denied", so these
+        # keywords are matched without negation filtering (ignore_negation).
+        'absent_normal_function': {
+            'keywords': ['not breathing', 'is not breathing', 'stopped breathing',
+                         'no pulse', 'no heartbeat', 'not responding', 'not responsive',
+                         'not waking up', "won't stop bleeding", 'will not stop bleeding',
+                         'bleeding will not stop', 'bleeding won\'t stop'],
+            'ignore_negation': True,
+            'justification': 'Absence of normal function (breathing/pulse/responsiveness) is a cardiac or respiratory arrest',
+            'actions': ['Call emergency services immediately',
+                        'Start CPR if the person is unresponsive and not breathing normally',
+                        'Put the phone on speaker so the dispatcher can guide you'],
+            'patient_message': 'Someone who is not breathing, has no pulse, or cannot be woken up needs '
+                               'emergency help right now. Call your emergency number immediately and start '
+                               'CPR if you know how. Put the phone on speaker so the dispatcher can guide you.',
+        },
+
         # Cardiovascular emergencies
         'chest_pain': {
             'keywords': ['chest pain', 'chest pressure', 'crushing', 'aortic'],
@@ -53,7 +99,9 @@ class ClinicalTriageRouter:
         
         # Respiratory emergencies
         'severe_respiratory': {
-            'keywords': ['severe respiratory distress', 'unable to breathe', 'critical respiratory', 'stridor'],
+            'keywords': ['severe respiratory distress', 'unable to breathe',
+                         'cannot breathe', "can't breathe", 'can not breathe',
+                         'gasping', 'critical respiratory', 'stridor'],
             'justification': 'Severe respiratory compromise requires immediate airway management',
             'actions': ['Call 911 immediately',
                        'Sit upright to ease breathing',
@@ -137,13 +185,15 @@ class ClinicalTriageRouter:
                        'Do not induce vomiting unless instructed'],
             'patient_message': 'Poisoning or overdose needs emergency help. Call Poison Control immediately at 1-800-222-1222. They will tell you exactly what to do. If you\'re having trouble breathing or are unconscious, call 911.'
         },
-    }
+    }, prefix="triage.emergency", tier="EMERGENCY")
 
     # URGENT ROUTING CRITERIA
     # These presentations need medical evaluation within hours
-    URGENT_CRITERIA = {
+    URGENT_CRITERIA = _criteria_rules({
         'moderate_chest_pain': {
-            'keywords': ['chest pain', 'moderate breathing difficulty', 'abnormal vitals'],
+            'keywords': ['chest pain', 'moderate breathing difficulty',
+                         'shortness of breath', 'difficulty breathing',
+                         'breathlessness', 'abnormal vitals'],
             'require_exclusion': ['chest_pain', 'severe_respiratory'],  # Don't double-count emergencies
             'justification': 'Moderate chest pain or respiratory symptoms require urgent evaluation',
             'actions': ['Go to urgent care or ER within 1-2 hours',
@@ -197,6 +247,26 @@ class ClinicalTriageRouter:
             'patient_message': 'Confusion or unusual behavior needs urgent medical evaluation. Go to an urgent care center or emergency room today. Have someone go with you if possible.'
         },
         
+        # Restored after the checklist scorer was retired: it used to send "Signs
+        # of infection (redness, warmth)" to NEEDS DOCTOR, and no rule matched it
+        # afterwards. Tiered URGENT (be seen today) rather than NON-URGENT
+        # because a spreading skin infection can become a systemic one quickly;
+        # conservative choice, unverified, awaiting clinician review.
+        'skin_infection': {
+            'keywords': ['signs of infection', 'skin infection', 'wound infection',
+                         'infected wound'],
+            'justification': 'Signs of a skin or wound infection (spreading redness, warmth, '
+                             'pus) need same-day assessment; an untreated skin infection can '
+                             'spread quickly.',
+            'actions': ['Have the area looked at today at urgent care or your doctor',
+                        'Mark the edge of any redness so you can tell whether it is spreading',
+                        'Go to the ER if there is fever, red streaks, or severe pain'],
+            'patient_message': 'Redness and warmth around a cut or rash can mean an infection is '
+                               'starting. Have it looked at today - urgent care or your doctor can '
+                               'check it quickly. Go to the emergency department if you develop a '
+                               'fever, red streaks spreading from the area, or it becomes very '
+                               'painful.'
+        },
         'severe_vomiting_diarrhea': {
             'keywords': ['persistent vomiting', 'severe diarrhea', 'unable to keep down', 'bloody vomit'],
             'require_exclusion': ['severe_bleeding'],
@@ -207,11 +277,11 @@ class ClinicalTriageRouter:
                        'Monitor for signs of dehydration'],
             'patient_message': 'Severe vomiting or diarrhea can quickly lead to dehydration. Go to an urgent care center or emergency room today for IV fluids and evaluation.'
         },
-    }
+    }, prefix="triage.urgent", tier="URGENT")
 
     # NON-URGENT ROUTING CRITERIA
     # These can be scheduled for routine outpatient care
-    NON_URGENT_CRITERIA = {
+    NON_URGENT_CRITERIA = _criteria_rules({
         'mild_respiratory': {
             'keywords': ['cough', 'sore throat', 'mild respiratory', 'runny nose', 'congestion'],
             'require_exclusion': ['severe_respiratory', 'high_fever'],
@@ -245,6 +315,24 @@ class ClinicalTriageRouter:
             'patient_message': 'Minor aches and pains often improve with rest and time. Use ice, over-the-counter pain relief, and rest the area. You can usually manage this at home.'
         },
         
+        # Restored after the checklist scorer was retired. A first faint warrants
+        # an ECG, so this is not HOME-CARE; it is also not URGENT for a young
+        # adult who is now well. Age >= 60 is escalated to EMERGENCY by the
+        # risk.fainting.elderly rule. Conservative choice, unverified.
+        'fainting': {
+            'keywords': ['fainting', 'fainted', 'syncope', 'passed out'],
+            'justification': 'Fainting (syncope) reported. A first faint needs a clinician to '
+                             'check for a heart-rhythm cause even when the person feels normal '
+                             'now, but it does not by itself require emergency care under 60.',
+            'actions': ['Book an appointment within 3 days',
+                        'Do not drive until a clinician has cleared you',
+                        'Go to the ER if it happens again, or with chest pain or palpitations'],
+            'patient_message': 'Fainting can be harmless, but it can also be the first sign of a '
+                               'heart-rhythm problem. Book a routine appointment in the next few '
+                               'days and do not drive until a clinician has cleared you. Call '
+                               'emergency services if you faint again, have chest pain, or your '
+                               'heart races.'
+        },
         'skin_issues': {
             'keywords': ['rash', 'itching', 'mild skin', 'wound care'],
             'require_exclusion': ['severe_bleeding', 'anaphylaxis'],
@@ -255,11 +343,11 @@ class ClinicalTriageRouter:
                        'Schedule routine visit if persists'],
             'patient_message': 'Minor skin issues usually clear up with good hygiene and time. Keep the area clean and dry. Use over-the-counter creams if you need them. Schedule a routine doctor visit if it doesn\'t improve or gets worse.'
         },
-    }
+    }, prefix="triage.non_urgent", tier="NON-URGENT")
 
     # HOME-CARE ROUTING CRITERIA
     # Minor, self-limiting issues manageable at home
-    HOME_CARE_CRITERIA = {
+    HOME_CARE_CRITERIA = _criteria_rules({
         'minor_symptoms': {
             'keywords': ['mild', 'minor', 'minimal'],
             'require_exclusion': ['severe', 'acute', 'emergency'],
@@ -270,11 +358,66 @@ class ClinicalTriageRouter:
                        'Contact doctor only if symptoms worsen or persist'],
             'patient_message': 'Your symptoms are mild and should improve with rest, fluids, and time. Most viral illnesses resolve on their own. Keep an eye on how you\'re feeling, and call your doctor if things get worse or don\'t improve in a week.'
         },
-    }
+    }, prefix="triage.home_care", tier="HOME-CARE")
+
+    # A match rejected by ``require_exclusion`` is evidence of *higher* acuity,
+    # so a veto must never leave the patient in a lower tier.
+    EXCLUSION_FLOOR_CRITERIA = _criteria_rules({
+        'vetoed_match': {
+            'keywords': [],
+            'justification': 'The only matching criteria were vetoed by higher-severity terms '
+                             'in the same text, so this cannot be treated as a minor complaint',
+            'actions': [
+                'Treat as needing urgent evaluation today',
+                'Go to urgent care or call your doctor now; call emergency services '
+                'if symptoms are severe or worsening',
+            ],
+            'patient_message': 'Your description contains terms that conflict with a low-risk '
+                               'assessment, so we are not treating this as minor. Please arrange '
+                               'urgent medical evaluation today, or call emergency services if you '
+                               'feel very unwell.',
+        },
+    }, prefix="triage.floor", tier="URGENT")
+
+    # UNDETERMINED ROUTING CRITERIA
+    # Used when no criteria match, including empty input. Never silently
+    # downgrade to HOME-CARE: "not recognised" is not "not serious".
+    UNDETERMINED_CRITERIA = _criteria_rules({
+        'no_criteria_match': {
+            'keywords': [],
+            'justification': 'No red flag or triage criterion matched the available information; '
+                             'a care tier cannot be assigned from this input',
+            'actions': [
+                'Do not treat this as reassurance - contact a clinician today',
+                'Collect a fuller history (onset, duration, severity, associated symptoms) '
+                'and vitals before you call',
+                'Call emergency services now if any red flag develops (chest pain, '
+                'breathlessness, fainting, heavy bleeding, one-sided weakness)',
+            ],
+            'patient_message': 'We could not work out a safe care recommendation from what was entered. '
+                               'That is not the same as "nothing is wrong". Please contact a healthcare '
+                               'professional today, and call emergency services immediately if you feel '
+                               'very unwell or your symptoms get worse.',
+        },
+    }, prefix="triage.undetermined", tier="UNDETERMINED")
+
+    # Rule ids used by the fallback paths (see ``rules.py`` for the schema).
+    UNDETERMINED_RULE_ID = "triage.undetermined.no_criteria_match"
+    EXCLUSION_FLOOR_RULE_ID = "triage.floor.vetoed_match"
 
     def __init__(self):
         """Initialize the triage router."""
-        pass
+        # Merged view of every criteria table, used to resolve the category names
+        # that appear in ``require_exclusion``.
+        self._exclusion_vetoed = False
+        # Keyed by the historical category name, i.e. the last segment of the
+        # rule id ("triage.urgent.high_fever" -> "high_fever"), because
+        # ``require_exclusion`` refers to categories by that name.
+        self._all_criteria: Dict[str, Rule] = {}
+        for table in (self.EMERGENCY_CRITERIA, self.URGENT_CRITERIA,
+                      self.NON_URGENT_CRITERIA, self.HOME_CARE_CRITERIA):
+            for rule in table.values():
+                self._all_criteria[rule.id.rsplit(".", 1)[-1]] = rule
 
     def route(self, extracted_entities: Dict[str, Any],
               risk_assessment: Dict[str, Any],
@@ -292,68 +435,96 @@ class ClinicalTriageRouter:
         """
         # CONSERVATIVE ROUTING: Check emergency first, then urgent, etc.
         # "When in doubt, route up"
-        
-        # Step 1: Check for RED FLAGS from risk assessment (strongest signal)
+
+        # Step 0: Validate inputs so malformed data fails loudly instead of
+        # silently routing (e.g. symptoms_found as a bare string used to be
+        # iterated character by character and returned HOME-CARE).
+        extracted_entities = validate_extracted_entities(extracted_entities)
+        risk_assessment = validate_risk_assessment(risk_assessment)
+
+        # Keep only measured values; a None must not read as "temperature None".
+        additional_vitals = {
+            key: value
+            for key, value in (additional_vitals or {}).items()
+            if value is not None and str(value).strip() != ""
+        }
+
+        self._exclusion_vetoed = False
+
+        # Searchable text is needed by every step below, including the red-flag
+        # fallback (a non-critical flag must not cap the tier below what the
+        # EMERGENCY rules say).
+        searchable_text = self._prepare_searchable_text(
+            extracted_entities, risk_assessment, additional_vitals
+        )
+
+        # Step 1: Check for RED FLAGS from risk assessment (strongest signal).
+        #
+        # The tier of a flag comes from the rule that raised it, so there is no
+        # second keyword list here to drift out of step with the rule tables.
+        # That duplicate list is why a critical "Seizure activity" flag used to
+        # floor at URGENT while "chest pain" went to EMERGENCY.
         if risk_assessment.get('red_flags_present') and len(risk_assessment['red_flags_present']) > 0:
             red_flags = risk_assessment['red_flags_present']
-            # Most red flags go to EMERGENCY
-            emergency_keywords = [
-                'chest pain', 'breathing', 'respiratory', 'stroke', 'weakness', 'altered mental',
-                'unconscious', 'unresponsive', 'severe bleeding', 'anaphylaxis',
-                'shock', 'septic', 'suicidal', 'homicidal', 'poisoning', 'overdose'
-            ]
+            flag_tiers = self._resolve_flag_tiers(
+                red_flags, risk_assessment.get('red_flag_tiers') or {}
+            )
+
             for flag in red_flags:
-                flag_lower = flag.lower()
-                for emerg_keyword in emergency_keywords:
-                    if emerg_keyword in flag_lower:
-                        # This is a critical red flag
-                        return self._create_decision_from_red_flag(
-                            'EMERGENCY', flag, extracted_entities, risk_assessment
-                        )
-            
+                if flag_tiers.get(flag) == 'EMERGENCY':
+                    return self._create_decision_from_red_flag(
+                        'EMERGENCY', flag, extracted_entities, risk_assessment
+                    )
+
+            # A flag below EMERGENCY tier must not *cap* the tier: if the same
+            # text (the flag wording is part of the searchable text) matches an
+            # EMERGENCY rule, the patient gets EMERGENCY. This is also what
+            # serves callers that hand-build a risk dict without tiers.
+            emergency_match = self._check_criteria_match(
+                searchable_text, self.EMERGENCY_CRITERIA
+            )
+            if emergency_match is not None:
+                return self._create_decision(
+                    'EMERGENCY', emergency_match, extracted_entities, risk_assessment
+                )
+
             # If we have red flags but they're not EMERGENCY-level
             # They should go to URGENT at minimum
             return self._create_decision_from_red_flag(
                 'URGENT', red_flags[0], extracted_entities, risk_assessment
             )
-        
-        # Step 2: Prepare searchable text for pattern matching
-        searchable_text = self._prepare_searchable_text(extracted_entities, risk_assessment, additional_vitals)
-        
-        # Step 3: Check EMERGENCY criteria by pattern
-        emergency_match = self._check_criteria_match(searchable_text, self.EMERGENCY_CRITERIA)
-        if emergency_match:
-            return self._create_decision(
-                'EMERGENCY',
-                emergency_match,
-                extracted_entities,
-                risk_assessment
-            )
-        
-        # Step 4: Check URGENT criteria
-        urgent_match = self._check_criteria_match(searchable_text, self.URGENT_CRITERIA)
-        if urgent_match:
-            return self._create_decision(
-                'URGENT',
-                urgent_match,
-                extracted_entities,
-                risk_assessment
-            )
-        
-        # Step 5: Check NON-URGENT criteria
-        non_urgent_match = self._check_criteria_match(searchable_text, self.NON_URGENT_CRITERIA)
-        if non_urgent_match:
-            return self._create_decision(
-                'NON-URGENT',
-                non_urgent_match,
-                extracted_entities,
-                risk_assessment
-            )
-        
-        # Step 6: Default to HOME-CARE if minimal symptoms
+
+        # Step 3: Collect *every* matching tier, then take the highest-ranked one.
+        # Resolving with max(TIER_RANK) means no table ordering or veto can quietly
+        # downgrade a patient who matched a more severe tier.
+        matches = {}
+        for care_tier, criteria_table in (
+            ('EMERGENCY', self.EMERGENCY_CRITERIA),
+            ('URGENT', self.URGENT_CRITERIA),
+            ('NON-URGENT', self.NON_URGENT_CRITERIA),
+            ('HOME-CARE', self.HOME_CARE_CRITERIA),
+        ):
+            criteria = self._check_criteria_match(searchable_text, criteria_table)
+            if criteria:
+                matches[care_tier] = criteria
+
+        if matches:
+            care_tier = max(matches, key=tier_rank)
+            criteria = matches[care_tier]
+        else:
+            care_tier = 'UNDETERMINED'
+            criteria = self.UNDETERMINED_CRITERIA[self.UNDETERMINED_RULE_ID]
+
+        # Step 4: A vetoed match is evidence of *higher* acuity, so a failed
+        # exclusion floors the result at URGENT instead of letting the patient
+        # land in a reassuring tier.
+        if self._exclusion_vetoed and tier_rank(care_tier) < TIER_RANK['URGENT']:
+            care_tier = 'URGENT'
+            criteria = self.EXCLUSION_FLOOR_CRITERIA[self.EXCLUSION_FLOOR_RULE_ID]
+
         return self._create_decision(
-            'HOME-CARE',
-            self.HOME_CARE_CRITERIA['minor_symptoms'],
+            care_tier,
+            criteria,
             extracted_entities,
             risk_assessment
         )
@@ -369,11 +540,11 @@ class ClinicalTriageRouter:
             text_parts.append(extracted_entities['chief_complaint'])
         
         if extracted_entities.get('symptoms_found'):
-            text_parts.append(' '.join(extracted_entities['symptoms_found']))
+            text_parts.append(', '.join(extracted_entities['symptoms_found']))
         
         # Add red flags from risk assessment
         if risk_assessment.get('red_flags_present'):
-            text_parts.append(' '.join(risk_assessment['red_flags_present']))
+            text_parts.append(', '.join(risk_assessment['red_flags_present']))
         
         # Add vital signs
         if additional_vitals:
@@ -386,40 +557,118 @@ class ClinicalTriageRouter:
             if additional_vitals.get('spo2'):
                 text_parts.append(f"SpO2 {additional_vitals['spo2']}")
         
-        return ' '.join(text_parts).lower()
+        # Fields are separated by a clause boundary: otherwise a denial in the
+        # chief complaint ("no fever") would negate symptoms extracted from a
+        # later sentence ("I have a bad cough").
+        # Same canonical form as the extractor and the risk engine, so a
+        # pattern cannot match in one engine and miss in another.
+        return normalise(' . '.join(text_parts))
 
-    def _check_criteria_match(self, searchable_text: str, criteria_dict: Dict) -> Optional[Dict]:
-        """Check if any criteria in dictionary matches the text."""
-        import re
-        
-        for category, criteria in criteria_dict.items():
-            keywords = criteria.get('keywords', [])
-            
-            for keyword in keywords:
-                # Use word boundaries for better matching to avoid partial matches
-                # e.g., "pain" should not match "chronic stable pain"
-                pattern = r'\b' + re.escape(keyword.lower()) + r'\b'
-                if re.search(pattern, searchable_text):
-                    # Check if we should exclude based on other criteria
-                    if 'require_exclusion' in criteria:
-                        should_exclude = False
-                        for exclusion_key in criteria['require_exclusion']:
-                            # For now, simple check - could be enhanced
-                            pass
-                    
-                    return criteria
-        
+    def _check_criteria_match(self, searchable_text: str,
+                              criteria_dict: Dict[str, Rule]) -> Optional[Rule]:
+        """
+        Return the first rule whose pattern appears in the text.
+
+        Matching is word-bounded, negation-aware ("no chest pain" does not match
+        the "chest pain" pattern) and honours ``require_exclusion``: if any
+        exclusion term is present, the hit is discarded and remembered, because a
+        vetoed low-tier match is evidence of *higher* acuity.
+        """
+        for rule in criteria_dict.values():
+            for pattern_text in rule.patterns:
+                # Word boundaries avoid partial matches (e.g. "pain" in "painting").
+                pattern = r'\b' + re.escape(pattern_text.lower()) + r'\b'
+                matched = (re.search(pattern, searchable_text)
+                           if rule.ignore_negation
+                           else search_unnegated(pattern, searchable_text))
+                if not matched:
+                    continue
+
+                if rule.require_exclusion and self._has_exclusion_term(
+                    searchable_text, rule.require_exclusion
+                ):
+                    # e.g. HOME-CARE "mild" must not win when "severe" is present.
+                    self._exclusion_vetoed = True
+                    continue
+
+                return rule
+
         return None
 
-    def _create_decision(self, care_tier: str, criteria: Dict,
+    def _resolve_flag_tiers(self, red_flags: List[str],
+                            known_tiers: Dict[str, str]) -> Dict[str, str]:
+        """
+        Return a tier for every flag, derived from the rule tables if necessary.
+
+        Flags produced by this repository's risk engine already carry their tier.
+        A hand-built risk dict (the JSON box, a caller outside this repo, an older
+        export) does not, and rather than falling back to a second hand-written
+        keyword list - which is how "Seizure activity" used to be treated as
+        URGENT - the flag text is matched against the rules themselves and the
+        most severe matching rule wins.
+        """
+        resolved = dict(known_tiers)
+        engine = ClinicalRiskAssessmentEngine()
+        tables = (
+            engine.ABSENCE_RED_FLAGS, engine.CRITICAL_RED_FLAGS,
+            engine.CONCERNING_FLAGS, engine.VITAL_RED_FLAGS,
+            engine.CONTEXT_RED_FLAGS,
+        )
+
+        for flag in red_flags:
+            if flag in resolved:
+                continue
+            text = normalise(flag)
+            best = None
+            for table in tables:
+                for rule in table.values():
+                    if normalise(rule.description) == text:
+                        matched = True
+                    else:
+                        matched = any(
+                            re.search(pattern, text, re.IGNORECASE)
+                            for pattern in rule.patterns
+                        )
+                    if not matched:
+                        continue
+                    if best is None or tier_rank(rule.tier) > tier_rank(best):
+                        best = rule.tier
+            # Unknown wording keeps the conservative default: a flag we cannot
+            # attribute is treated as at least urgent.
+            resolved[flag] = best or 'URGENT'
+
+        return resolved
+
+    def _has_exclusion_term(self, searchable_text: str, exclusions: List[str]) -> bool:
+        """
+        Return True when any exclusion term is asserted in the text.
+
+        ``require_exclusion`` entries are either other criteria *category names*
+        ("severe_respiratory", "chest_pain") or plain words ("severe", "acute").
+        Category names are resolved to that category's keywords; plain words are
+        matched literally. Previously the whole block was a no-op, so a
+        HOME-CARE "mild" hit could win even when "severe" was also present.
+        """
+        for exclusion in exclusions:
+            referenced = self._all_criteria.get(exclusion)
+            terms = list(referenced.patterns) if referenced else [exclusion.replace('_', ' ')]
+            if not terms:
+                continue
+            alternation = '|'.join(re.escape(term.lower()) for term in terms)
+            pattern = r'\b(?:' + alternation + r')\b'
+            if search_unnegated(pattern, searchable_text):
+                return True
+        return False
+
+    def _create_decision(self, care_tier: str, rule: Rule,
                         extracted_entities: Dict[str, Any],
                         risk_assessment: Dict[str, Any]) -> TriageDecision:
-        """Create a triage decision."""
+        """Create a triage decision from a rule."""
         return TriageDecision(
             care_tier=care_tier,
-            clinical_justification=criteria.get('justification', 'Clinical evaluation required'),
-            immediate_actions=criteria.get('actions', []),
-            patient_facing_message=criteria.get('patient_message', '')
+            clinical_justification=rule.justification or 'Clinical evaluation required',
+            immediate_actions=list(rule.actions),
+            patient_facing_message=rule.patient_message,
         )
 
     def _create_decision_from_red_flag(self, care_tier: str, red_flag: str,

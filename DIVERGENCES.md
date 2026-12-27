@@ -1,0 +1,265 @@
+# Divergences and known gaps
+
+This file records what the two front doors of the UI do **not** have in common,
+what changed when the second scorer was deleted, and which gaps are deliberately
+left for a follow-up branch. It is a safety document, not a feature list: if
+something here is wrong, the tool can give worse advice than it appears to.
+
+Two standing facts apply to everything below:
+
+* **Every rule is unverified.** `source`, `reviewer` and `verified` are unset on
+  all 72 rules (`python3 scripts/lint_rules.py`). Nothing here has been reviewed
+  by a clinician, and no citation has been invented to make a rule look sourced.
+* **The tier comes from the rule tables, never from the score.** `Assessment.score`
+  is an ordinal UI indicator (0-100) that weights measured vitals, red flags, the
+  tier itself and symptom duration. It is not a validated severity score and must
+  not be read as a probability.
+
+## 1. One engine, two front doors
+
+Both the free-text box and the symptom checklist now produce the same canonical
+entities and run through `build_assessment` (see `assessment.py`, `checklist.py`).
+The checklist's private scorer (`assess_checklist_symptoms`) was deleted, so
+there is no second threshold table to drift from `clinical_triage_router.py`.
+
+### Behaviour that changed as a result
+
+Escalations (safer, intended):
+
+| Input | Retired scorer | Now | Why |
+| --- | --- | --- | --- |
+| Seizure selected | HOME CARE | EMERGENCY | Seizure raised a critical red flag that the old scorer's `crit_symptoms` set never saw, because the label lived in the neurological group. |
+| Severe abdominal pain | HOME CARE | EMERGENCY | Same bug: the label was in the digestive group. |
+| Confusion | HOME CARE | URGENT | Matches `risk.concerning.*` altered-mental-status rules. |
+| "Mild shortness of breath" | HOME CARE | URGENT | Matches the URGENT shortness-of-breath rule; the free-text door already did this. |
+| Pain 4/10 in the chest | NEEDS DOCTOR | EMERGENCY | Any chest pain is EMERGENCY by rule; the doors now agree. |
+| Cough / sore throat / rash / itching / nausea | HOME CARE | NON-URGENT | These match explicit NON-URGENT rules rather than the generic "mild" rule. |
+| Any measured vital in a critical range | EMERGENCY (checklist only) | EMERGENCY (both doors) | The vital thresholds moved from the retired scorer into the risk engine as `risk.vital.*` rules. |
+
+De-escalations (each one is a deliberate, recorded change):
+
+| Input | Retired scorer | Now | Why |
+| --- | --- | --- | --- |
+| Pain 8-9/10 | EMERGENCY | URGENT | **Intentional, awaiting clinician review.** The 8/10 cut-off existed only in the retired scorer. No triage rule fires EMERGENCY for pain alone, and severe pain in the free-text box has always routed URGENT. Pinned by `test_pain_policy_is_unchanged_and_intentional`. If 8+ pain should be EMERGENCY, that needs a rule and a clinician's sign-off - not a silent UI threshold. |
+
+Everything else kept its tier; `test_checklist_front_door.py` asserts that for
+all 48 labels, and runs with **no exemptions and no skips**.
+
+### Restored in commit 4
+
+Two labels were de-escalations in commit 2 because nothing in the rule tables
+matched them. Both are explicit rules again, so the rule table is still the only
+place a tier comes from - no second keyword list was reintroduced:
+
+| Input | Retired scorer | After commit 2 | Now | Rule |
+| --- | --- | --- | --- | --- |
+| Fainting, age 30 | NEEDS DOCTOR | UNDETERMINED | NON-URGENT | `triage.non_urgent.fainting` |
+| Fainting, age >= 60 | EMERGENCY | UNDETERMINED | EMERGENCY | `risk.fainting.elderly` (age-conditioned) |
+| Signs of infection (redness, warmth) | NEEDS DOCTOR | UNDETERMINED | URGENT | `triage.urgent.skin_infection` |
+| Seizure | HOME CARE | URGENT | EMERGENCY | routes on the tier of `risk.concerning.*` |
+
+Why the infection rule is URGENT and not NON-URGENT: the retired scorer called it
+NEEDS DOCTOR, which sat between "see someone today" and "book this week". Fainting
+is the case where waiting days is clearly safe (an ECG at a routine appointment);
+untreated cellulitis is the case where it is not, because a spreading skin
+infection can become systemic within a day or two. Both are unverified guesses
+until a clinician reviews them; each rule carries its own `patient_message`
+telling the patient what to watch for in the meantime.
+
+## 2. Divergences that still exist between the doors
+
+These are real and not fixed yet. They are the reason the two doors can disagree
+even though they share an engine.
+
+1. **Free-text vitals are not extracted.** Only the checklist turns typed numbers
+   into `build_vitals`. "My temperature is 103" in the narrative is matched only
+   if the wording happens to hit a text rule; the numeric vital rules cannot see
+   it. Deferred: free-text vitals extraction feeding `build_vitals()`, plus a
+   unitless-temperature prompt (103 in Celsius is not 103 in Fahrenheit).
+2. **Pediatric ranges.** `VITAL_RANGES` and the `risk.vital.*` thresholds are
+   adult values. A heart rate of 130 is critical in an adult and normal in an
+   infant, so a paediatric patient can be over-triaged - and, in the other
+   direction, a rate that is abnormal for a child can sit inside the adult range
+   and not be flagged at all. Commit 4 does not fix the ranges; it makes the gap
+   **visible**: when the age is under 18 and any vital was measured, both the
+   "what I understood" step and the clinician handoff card carry
+   `understanding.PEDIATRIC_VITALS_WARNING` (adult ranges only, ask a clinician to
+   interpret). Deferred: age-specific vital ranges.
+3. **Age, sex and onset do not influence routing.** Age is extracted and shown,
+   but no rule uses it; onset is only a text field and a score term. Deferred:
+   age/sex/onset-aware routing.
+4. **Pre-existing conditions.** The checklist records them as `risk_factors`; the
+   free-text extractor always returns an empty list. They are reported, never
+   scored.
+5. **Pain intensity.** Only the checklist has a 0-10 pain input. Free text has no
+   pain scale at all.
+6. **Third-party narratives.** `negation.py` has no ConText dimensions
+   (`experiencer`, `temporality`, `certainty`). "My father is unresponsive" is
+   handled, but the advice is still phrased for the person typing, and
+   "no chest pain" in a *history* sentence is not distinguished from a denial
+   today. Deferred to a follow-up branch; until then, the wording for a
+   third-party emergency should say "the person you're describing".
+
+## 3. Known gaps in the rules themselves
+
+Closed in commit 4 (recorded here because each was a recorded gap, and a fix is a
+diff, not a silent change):
+
+| Case | Was | Now | How |
+| --- | --- | --- | --- |
+| Seizure | URGENT | EMERGENCY | Routing reads `rule.tier`; the duplicate `emergency_keywords` list is gone. |
+| Fainting | UNDETERMINED at any age | NON-URGENT, EMERGENCY from 60 | `triage.non_urgent.fainting` + the age-conditioned `risk.fainting.elderly`. |
+| Signs of infection | UNDETERMINED | URGENT | `triage.urgent.skin_infection`. |
+| Generic severe pain | EMERGENCY through a mis-scoped rule | UNDETERMINED | `risk.critical.022` now requires an abdominal term, so it means what its description says. Pinned by a near-miss test ("severe knee pain" raises no AAA flag). |
+| Routing wording | Two sources of truth | One | EMERGENCY comes from the flag's rule tier, then from the EMERGENCY criteria, then URGENT. |
+
+Still open:
+
+| Case | Today | Gap |
+| --- | --- | --- |
+| Severe pain outside the abdomen | UNDETERMINED | Tightening `risk.critical.022` removed an accidental safety net: "severe knee pain" now matches nothing, because `triage.urgent.severe_pain` only matches the literal phrases "severe pain" / "acute pain" / "sudden severe". UNDETERMINED is not reassurance, but severe non-abdominal pain should reach URGENT. Needs a reviewed concept for "severe pain, site not covered by the rules", not a wider regex. |
+| Vomiting or diarrhea alone | UNDETERMINED | Only the combination escalates (explicit `COMBINATION_PHRASES` entry), so "cannot keep fluids down" is not lost. |
+| Altered mental status tier | EMERGENCY | `risk.concerning.006` was promoted from URGENT to EMERGENCY so that routing kept the tier the retired keyword list had been giving it. Unreviewed clinical content (section 5). |
+| Hand-written risk dicts | Tier derived from the flag text | A caller that supplies `red_flags_present` without `red_flag_tiers` (the JSON box, an older export) has its tiers recovered by matching the flag wording against the rule patterns; unmatched wording is treated as URGENT. A fallback, not a contract - `red_flag_tiers` is the field to supply. |
+
+
+## 4. What the UI does with all of this
+
+* The computed tier is shown together with emergency call actions.
+* Every result carries the persistent banner
+  "Not a medical device - clinical rules are unreviewed - not medical advice"
+  plus the `ruleset_version` hash, and every export repeats both.
+* UNDETERMINED is presented as "not a clean bill of health", never as self-care.
+* Unmeasured vitals are listed as missing data; they are never scored as normal.
+* "Here's what I understood" is rendered **before** the tier and is editable, so a
+  patient can add a symptom the phrase list missed (or delete one it invented)
+  and see the tier change. Corrections are re-matched by the same rules, so a
+  corrected phrase no rule knows about lands in UNDETERMINED - visibly - rather
+  than being silently accepted.
+* Return precautions are generated per tier with explicit time bounds ("12
+  hours", "3 days", "7 days", "now"), and the emergency-override list inside them
+  is derived from the red-flag tables (`precautions.emergency_phrases()`), so it
+  cannot fall behind the rules.
+* The clinician handoff card (`handoff.build_handoff`) is plain text, available to
+  guests too, and repeats the ruleset hash and the disclaimer. It lists what was
+  measured *and* what was not, because "not measured" is the thing a clinician
+  most needs to notice. It is rendered with `st.code` (Streamlit escapes the
+  content) and downloaded as `.txt`; nothing on that path uses
+  `unsafe_allow_html`, so patient text can never become markup.
+* **The original words survive every correction.** `raw_narrative` is set once by
+  the front door (the typed text, or the checklist selections) and is never
+  rewritten. Corrections change `symptoms_found` / `negated_symptoms` /
+  `timeline_onset`, which is what the rules score; `raw_narrative` is never
+  matched against a rule, so deleting "not breathing" really does stop it firing.
+  The handoff card shows both: "ORIGINAL WORDS (as given, before any correction)"
+  and, when the patient edited the extraction, "(I edited the findings below
+  after reading them back.)" - an edit is reported as an edit, never presented as
+  what the patient said.
+
+**Correction loop, remaining divergence:** corrections edit `symptoms_found` and
+`negated_symptoms` as free text, so they are matched by the same phrase list that
+limited the extractor in the first place. A patient who writes "heart feels
+funny" gets no rule match; the card and the tier both say UNDETERMINED, which is
+honest but not helpful. Extending the vocabulary is a clinical-content change and
+is out of scope for this phase.
+
+## 5. Awaiting clinician review
+
+Nothing here has been signed off. These are the specific items where a reviewer's
+decision would change behaviour, most consequential first:
+
+1. **`triage.urgent.skin_infection`** - is "signs of infection (redness, warmth)"
+   URGENT (today) or NON-URGENT? Chosen URGENT conservatively (section 1).
+2. **`triage.non_urgent.fainting`** and **`risk.fainting.elderly`** - is a first
+   syncope NON-URGENT under 60 and EMERGENCY from 60, or should the cut-off differ?
+3. **`risk.concerning.006` promoted to EMERGENCY** - "altered mental status" now
+   escalates like a critical flag. Promoted to preserve prior behaviour, not on
+   evidence.
+4. **Pain 8-9/10 stays URGENT** (section 1) - the one deliberate de-escalation from
+   the retired scorer that was *not* reverted.
+5. **`risk.critical.022` narrowed to abdominal pain** (section 3) - confirm the
+   description matches the intent, and decide whether severe non-abdominal pain
+   needs its own URGENT rule.
+6. **All 72 rules** carry `source: null`, `reviewer: null`, `verified: false`. None
+   may be described as evidence-based until a named reviewer fills those in from
+   real citations.
+
+## 6. Negation scoping: mutation-testing findings
+
+`negation.py` is the module where a wrong answer changes a denial into a symptom
+(or the reverse), so it gets targeted mutation testing (`mutmut run`, configured
+in `pyproject.toml`). It is a manual check, not a CI gate.
+
+What the run actually covers: mutmut 3.10 produces **48 mutants, all inside the
+three functions** (`_scope_window`, `is_negated`, `search_unnegated`). The module
+level regex vocabularies - which cues exist, which characters end a clause, the
+window size - are **not** mutated, so mutation score says nothing about them.
+That is why `test_negation.py` pins each cue, each boundary and the window
+arithmetic directly with parametrized cases and two Hypothesis properties.
+
+Results: 41/48 killed before `test_negation.py` existed, 47/48 after. What the
+seven survivors turned out to be:
+
+| Survivor | Classification | Outcome |
+| --- | --- | --- |
+| `is_negated` early return `False` -> `True` for empty text | Real test gap | Empty text must not be "denied": test added. |
+| `is_negated` postfix window `end + 25` -> `end + 26` | **Equivalent** | See below; no test added. |
+| `search_unnegated` default `flags=0` -> `1` | Real test gap | Default is plain `re` (case-sensitive) semantics: test added. |
+| `search_unnegated` string-pattern branch forced on (`... or True`) | Real test gap | Passing `flags` with an already-compiled pattern must be a no-op, not a `ValueError`: test added. |
+| `search_unnegated` drops `flags` when compiling | Real test gap | Same test kills both; plus an explicit flag-honoured test. |
+| `search_unnegated` passes `end=None` to `is_negated` (x2) | Real test gap | Postfix denials ("chest pain is absent") through `search_unnegated` were untested: tests added. |
+
+The one equivalent mutant, in detail: the postfix denial window is `end + 25`.
+The denial match needs at most `\s*` + `(is|was|are|were) ` + `absent` - the
+longest realistic tail, `"   are   absent"`, is 15 characters, and the shortest
+("absent") is 6. Reaching 26 characters therefore needs at least 19 characters of
+pure whitespace padding, i.e. input no person writes. No test was added and no
+pragma was used; the constant stays at 25.
+
+### Finding A (fixed): a dash did not end a denial's scope
+
+`_CLAUSE_BOUNDARY` listed punctuation and adversative conjunctions but not
+dashes, and typed narratives use dashes as sentence breaks constantly. The
+result was a **de-escalation**:
+
+```
+"no fever - now he is confused"   before: UNDETERMINED, no flags
+                                  after:  URGENT, "Confusion/altered consciousness"
+```
+
+A space-delimited `-`, `–` (en dash) or `—` (em dash) now ends the scope. The rule
+requires whitespace on both sides, so "follow-up" and "short-of-breath" stay
+whole words, and it can only ever *narrow* a denial's reach - the safe direction.
+Covered by `test_negation.py::test_boundary_ends_the_negation_scope`, the
+`test_dash_separated_emergency_is_not_swallowed_by_an_earlier_denial` integration
+test and a Hypothesis property. This is the only production change the exercise
+made.
+
+### Finding B (open, needs a decision): bare "not" denies the rest of the clause
+
+```
+"I could not sleep because of chest pain"   -> chest pain NEGATED, EMERGENCY -> UNDETERMINED
+"he did not rest and has chest pain"        -> chest pain NEGATED
+```
+
+The cue list contains a bare "not", so it also matches when the "not" belongs to
+a *verb* ("could not sleep") rather than to a finding ("no chest pain"). This is
+a de-escalation, so it matters more than Finding A. It is **not** patched here:
+
+* Telling "not <verb>" from "not <finding>" needs part-of-speech knowledge; a
+  regex cannot do it without guessing.
+* The cheap fix - treating causal connectors ("because", "since", "due to") as
+  clause breaks - would flip real denials into symptoms ("no fever because I
+  took paracetamol" would assert fever). That trades a rare de-escalation for a
+  common false escalation, which is a clinical-content decision, not a cleanup.
+* The existing contract already says the module errs towards *reporting* the
+  symptom; the "can't"/"cannot" exclusion covers the phrasing that matters most
+  for breathing, and the absent-normal-function table is matched with negation
+  disabled entirely, so "not breathing" still escalates.
+
+It is pinned as a strict `xfail` in `test_negation.py`, so fixing it fails the
+suite until the marker and this section are removed. Recommended fix: a reviewed
+list of ability/cognition verbs ("could not sleep", "not able to walk") whose
+clause is treated as asserted, or a proper ConText-style negation with a
+finding-level cue scope.
+

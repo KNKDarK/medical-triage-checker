@@ -44,7 +44,7 @@ I'm also having shortness of breath. My father had a heart attack at 60. This fe
     triage = route_patient(entities, risk, vitals)
     print(f"\n🚨 CARE TIER: {triage['care_tier']}")
     print(f"Justification: {triage['clinical_justification']}")
-    print(f"\nImmediate Actions:")
+    print("\nImmediate Actions:")
     for i, action in enumerate(triage['immediate_actions'], 1):
         print(f"  {i}. {action}")
     print(f"\nPatient Message: '{triage['patient_facing_message']}'")
@@ -81,7 +81,7 @@ I live alone and am worried because I'm not getting better with over-the-counter
     triage = route_patient(entities, risk, vitals)
     print(f"\n⚠️  CARE TIER: {triage['care_tier']}")
     print(f"Justification: {triage['clinical_justification']}")
-    print(f"\nImmediate Actions:")
+    print("\nImmediate Actions:")
     for i, action in enumerate(triage['immediate_actions'], 1):
         print(f"  {i}. {action}")
     print(f"\nPatient Message: '{triage['patient_facing_message']}'")
@@ -111,13 +111,13 @@ No fever. I think I just caught a cold from my coworker.
     risk = assess_clinical_risk(entities)
     print(f"\n✓ Red flags identified: {len(risk['red_flags_present'])}")
     if not risk['red_flags_present']:
-        print(f"  - None (routine viral illness)")
+        print("  - None (routine viral illness)")
     
     # Step 3: Route patient
     triage = route_patient(entities, risk)
     print(f"\nℹ️  CARE TIER: {triage['care_tier']}")
     print(f"Justification: {triage['clinical_justification']}")
-    print(f"\nImmediate Actions:")
+    print("\nImmediate Actions:")
     for i, action in enumerate(triage['immediate_actions'], 1):
         print(f"  {i}. {action}")
     print(f"\nPatient Message: '{triage['patient_facing_message']}'")
@@ -148,13 +148,13 @@ Just need to schedule a routine appointment.
     risk = assess_clinical_risk(entities)
     print(f"\n✓ Red flags identified: {len(risk['red_flags_present'])}")
     if not risk['red_flags_present']:
-        print(f"  - None (chronic stable condition)")
+        print("  - None (chronic stable condition)")
     
     # Step 3: Route patient
     triage = route_patient(entities, risk)
     print(f"\n✅ CARE TIER: {triage['care_tier']}")
     print(f"Justification: {triage['clinical_justification']}")
-    print(f"\nImmediate Actions:")
+    print("\nImmediate Actions:")
     for i, action in enumerate(triage['immediate_actions'], 1):
         print(f"  {i}. {action}")
     print(f"\nPatient Message: '{triage['patient_facing_message']}'")

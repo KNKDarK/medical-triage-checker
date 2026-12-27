@@ -1,0 +1,276 @@
+# Regression corpus for the triage engine.
+#
+# Every case states the input and the tier the *rules as they stand today* must
+# produce. The runner is test_cases_yaml.py: it fails with the full expected vs
+# actual result on any mismatch, so a rule change that silently moves a case is
+# caught in review instead of in the clinic.
+#
+# Adding a case is the cheap way to record a decision. Do not change an
+# `expect:` value to make a test pass - change the rule, or record the change as
+# a `divergence:` and get it reviewed.
+#
+# kind: narrative  -> free-text front door (extract -> assess)
+# kind: checklist  -> checklist front door (entities_from_checklist -> assess)
+#
+# NOTE: no case here is a clinical claim. All rules are unverified
+# (see rules.py and scripts/lint_rules.py); these cases pin current behaviour.
+
+version: 1
+
+cases:
+  # ---------------------------------------------------------------------
+  # Signs of absent normal function: the denial *is* the finding.
+  # ---------------------------------------------------------------------
+  - name: narrative - not breathing
+    kind: narrative
+    input: {narrative: "he is not breathing"}
+    expect: {tier: EMERGENCY}
+    tags: [arrest, audit]
+
+  - name: narrative - stopped breathing
+    kind: narrative
+    input: {narrative: "she stopped breathing a minute ago"}
+    expect: {tier: EMERGENCY}
+    tags: [arrest, audit]
+
+  - name: narrative - no pulse
+    kind: narrative
+    input: {narrative: "no pulse"}
+    expect: {tier: EMERGENCY, red_flags_include: ["No pulse/heartbeat"]}
+    tags: [arrest, audit]
+
+  - name: checklist - loss of consciousness
+    kind: checklist
+    input: {emergency_symptoms: ["Loss of consciousness"]}
+    expect: {tier: EMERGENCY}
+    tags: [arrest, audit, parity]
+
+  # ---------------------------------------------------------------------
+  # True denials must never be read as findings.
+  # ---------------------------------------------------------------------
+  - name: narrative - no chest pain
+    kind: narrative
+    input: {narrative: "no chest pain"}
+    expect: {tier: UNDETERMINED, red_flags_absent: ["Chest pain/pressure (ACS/MI risk)"]}
+    tags: [denial, audit]
+
+  - name: narrative - apostrophe denial
+    kind: narrative
+    input: {narrative: "I don't have chest pain"}
+    expect: {tier: UNDETERMINED}
+    tags: [denial, normalisation]
+
+  - name: narrative - curly apostrophe denial
+    kind: narrative
+    input: {narrative: "I don’t have chest pain"}
+    expect: {tier: UNDETERMINED}
+    tags: [denial, normalisation]
+
+  - name: narrative - non-breaking-space denial
+    kind: narrative
+    input: {narrative: "no\u00a0chest\u00a0pain"}
+    expect: {tier: UNDETERMINED}
+    tags: [denial, normalisation]
+
+  - name: narrative - denies fever and nausea
+    kind: narrative
+    input: {narrative: "denies fever and nausea"}
+    expect: {tier: UNDETERMINED}
+    tags: [denial]
+
+  # ---------------------------------------------------------------------
+  # The URGENT veto floor: a vetoed reassuring match is not reassurance.
+  # ---------------------------------------------------------------------
+  - name: narrative - minor rash with severe itch
+    kind: narrative
+    input: {narrative: "minor rash with severe itch"}
+    expect: {tier: URGENT}
+    tags: [veto-floor, clinician-review]
+
+  - name: narrative - mild rash alone
+    kind: narrative
+    input: {narrative: "mild rash"}
+    expect: {tier: NON-URGENT}
+    tags: [veto-floor]
+
+  # ---------------------------------------------------------------------
+  # Measured vitals: unmeasured is not normal, critical is an emergency.
+  # ---------------------------------------------------------------------
+  - name: checklist - fatigue with SpO2 88
+    kind: checklist
+    input:
+      general_symptoms: ["Fatigue"]
+      vitals: {spo2: 88}
+    expect: {tier: EMERGENCY, red_flags_include: ["Critical oxygen level (88%)"]}
+    tags: [vitals, audit]
+
+  - name: checklist - fatigue with heart rate 130
+    kind: checklist
+    input:
+      general_symptoms: ["Fatigue"]
+      vitals: {heart_rate: 130}
+    expect: {tier: EMERGENCY}
+    tags: [vitals]
+
+  - name: checklist - fatigue with temperature 103.5
+    kind: checklist
+    input:
+      general_symptoms: ["Fatigue"]
+      vitals: {temperature_f: 103.5}
+    expect: {tier: EMERGENCY}
+    tags: [vitals]
+
+  - name: checklist - fatigue, no vitals measured
+    kind: checklist
+    input: {general_symptoms: ["Fatigue"]}
+    expect: {tier: HOME-CARE, unmeasured_vitals: 4}
+    tags: [vitals]
+
+  - name: checklist - implausible SpO2 is refused
+    kind: checklist
+    input:
+      general_symptoms: ["Fatigue"]
+      vitals: {spo2: 150}
+    expect: {error: ValueError}
+    tags: [vitals]
+
+  # ---------------------------------------------------------------------
+  # Front-door parity.
+  # ---------------------------------------------------------------------
+  - name: checklist - chest pain
+    kind: checklist
+    input: {emergency_symptoms: ["Chest pain or pressure"]}
+    expect: {tier: EMERGENCY}
+    tags: [parity, audit]
+
+  - name: narrative - crushing chest pain
+    kind: narrative
+    input: {narrative: "crushing chest pain"}
+    expect: {tier: EMERGENCY}
+    tags: [parity, audit]
+
+  - name: checklist - pain 5 of 10
+    kind: checklist
+    input: {pain_level: 5}
+    expect: {tier: URGENT}
+    tags: [parity, pain]
+
+  - name: checklist - pain 9 of 10
+    kind: checklist
+    input: {pain_level: 9}
+    expect: {tier: URGENT}
+    tags: [pain]
+    divergence: "Retired checklist scorer called 8+/10 pain EMERGENCY on its own threshold; no triage rule fires EMERGENCY for pain alone."
+
+  - name: checklist - chest pain selection at 4 of 10
+    kind: checklist
+    input: {pain_level: 4, pain_locations: ["Chest"]}
+    expect: {tier: EMERGENCY}
+    tags: [pain]
+    divergence: "Retired scorer required chest pain >= 4/10 for NEEDS DOCTOR; any chest pain is EMERGENCY by rule, and the checklist now agrees with the free-text door."
+
+  - name: checklist - vomiting plus diarrhea
+    kind: checklist
+    input: {digestive_symptoms: ["Vomiting", "Diarrhea"]}
+    expect: {tier: URGENT}
+    tags: [parity]
+    note: "Kept as an explicit combination so unifying the doors did not de-escalate 'cannot keep fluids down'."
+
+  # ---------------------------------------------------------------------
+  # Known gaps. These pin today's behaviour so a fix shows up as a diff.
+  # ---------------------------------------------------------------------
+  - name: checklist - seizure
+    kind: checklist
+    input: {emergency_symptoms: ["Seizure"]}
+    expect: {tier: EMERGENCY, red_flags_include: ["Seizure activity"]}
+    tags: [critical, clinician-review]
+    note: "Was URGENT through the retired hard-coded keyword list. Routed from risk.concerning/critical rule tiers now, so a critical flag cannot floor at URGENT."
+
+  - name: checklist - fainting at age 72
+    kind: checklist
+    input: {age: 72, general_symptoms: ["Fainting"]}
+    expect: {tier: EMERGENCY, red_flags_include: ["Fainting at age 60 or older"]}
+    tags: [restored, clinician-review]
+    note: "risk.fainting.elderly (age-conditioned rule) restores the retired scorer's age >= 60 emergency."
+
+  - name: checklist - fainting at age 30
+    kind: checklist
+    input: {age: 30, general_symptoms: ["Fainting"]}
+    expect: {tier: NON-URGENT}
+    tags: [restored, clinician-review]
+    note: "triage.non_urgent.fainting: a first syncope needs an ECG within days, not home care and not an ambulance."
+
+  - name: checklist - signs of infection
+    kind: checklist
+    input: {skin_symptoms: ["Signs of infection (redness, warmth)"]}
+    expect: {tier: URGENT}
+    tags: [restored, clinician-review]
+    note: "triage.urgent.skin_infection restores the retired scorer's NEEDS DOCTOR. Chosen URGENT over NON-URGENT: a spreading skin infection can become systemic quickly."
+
+  - name: narrative - severe knee pain is not a AAA red flag
+    kind: narrative
+    input: {narrative: "severe knee pain"}
+    expect:
+      tier: UNDETERMINED
+      red_flags_absent: ["Severe abdominal pain (AAA/perforation risk)"]
+    tags: [near-miss, pattern-scope]
+    note: "risk.critical.022 used to fire on any severe/acute pain. It now requires an abdominal/abdomen/belly term. UNDETERMINED is not reassurance; it means no rule classified it."
+
+  - name: narrative - severe abdominal pain is still a AAA red flag
+    kind: narrative
+    input: {narrative: "severe abdominal pain"}
+    expect:
+      tier: EMERGENCY
+      red_flags_include: ["Severe abdominal pain (AAA/perforation risk)"]
+    tags: [near-miss, pattern-scope]
+
+  - name: narrative - empty input is never reassuring
+    kind: narrative
+    input: {narrative: ""}
+    expect: {tier: UNDETERMINED, score: 0}
+    tags: [audit]
+
+  - name: checklist - nothing selected
+    kind: checklist
+    input: {}
+    expect: {tier: UNDETERMINED, score: 0}
+    tags: [audit]
+
+  # ---------------------------------------------------------------------
+  # "Here's what I understood": the patient corrects the extraction.
+  # ---------------------------------------------------------------------
+  - name: correction - patient removes chest pain after reading it back
+    kind: correction
+    input:
+      checklist: {emergency_symptoms: ["Chest pain or pressure"]}
+      findings: "mild fatigue"
+    expect: {tier: HOME-CARE}
+    tags: [correction]
+    note: "The chief complaint follows the correction, otherwise the stale one keeps matching."
+
+  - name: correction - patient adds the symptom the extractor missed
+    kind: correction
+    input:
+      checklist: {general_symptoms: ["Fatigue"]}
+      findings: "mild fatigue, chest pain"
+    expect: {tier: EMERGENCY}
+    tags: [correction]
+
+  - name: correction - denial does not become a finding
+    kind: correction
+    input:
+      checklist: {general_symptoms: ["Fatigue"]}
+      findings: "mild fatigue"
+      denials: "chest pain"
+    expect: {tier: HOME-CARE}
+    tags: [correction, denial]
+
+  - name: correction - contradiction keeps the finding
+    kind: correction
+    input:
+      checklist: {general_symptoms: ["Fatigue"]}
+      findings: "fever"
+      denials: "fever"
+    expect: {tier: UNDETERMINED}
+    tags: [correction, denial]
+    note: "A symptom that is both reported and denied stays reported. Bare 'fever' has no rule of its own, so the tier is UNDETERMINED, not a reassuring one."

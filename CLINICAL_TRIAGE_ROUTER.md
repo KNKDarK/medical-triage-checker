@@ -15,7 +15,7 @@ The Clinical Triage Router is the final decision-making stage in the triage pipe
 3. **Optional Vital Signs** (temperature, heart rate, SpO₂, blood pressure)
 
 And outputs a **structured triage decision** with:
-- **Care Tier** assignment (EMERGENCY / URGENT / NON-URGENT / HOME-CARE)
+- **Care Tier** assignment (EMERGENCY / URGENT / NON-URGENT / HOME-CARE / UNDETERMINED)
 - **Clinical Justification** (why this tier was chosen)
 - **Immediate Actions** (what patient should do now)
 - **Patient-Facing Message** (jargon-free, action-oriented guidance)
@@ -105,6 +105,23 @@ Triggered by:
 
 **Example:** 72M with stable arthritis pain on current meds → **HOME-CARE**
 
+### ❔ UNDETERMINED
+**Not enough information (or no rule matched) to assign a tier — this is NOT reassurance**
+
+Triggered by:
+- Empty input (no symptoms, complaint, age or vitals)
+- Symptoms that match none of the criteria tables
+
+**Actions:**
+- Collect a fuller history (onset, duration, severity, associated symptoms, vitals)
+- Contact a clinician if any red flag develops
+
+**Example:** `route_patient({}, {})` → **UNDETERMINED**
+
+`UNDETERMINED` exists because the previous "default to HOME-CARE" behaviour
+turned *absence of a recognised red flag* into *evidence of a minor illness*,
+which contradicts the "when in doubt, route up" philosophy.
+
 ---
 
 ## Routing Logic (Conservative Philosophy)
@@ -120,8 +137,13 @@ The router uses a **cascading decision tree** with "when in doubt, route up":
    ├─ If matches EMERGENCY criteria → EMERGENCY
    ├─ If matches URGENT criteria → URGENT
    ├─ If matches NON-URGENT criteria → NON-URGENT
-   └─ Otherwise → HOME-CARE (default)
+   ├─ If matches HOME-CARE criteria → HOME-CARE
+   └─ Otherwise → UNDETERMINED (never a silent HOME-CARE)
 ```
+
+Keyword matching is **negation-aware** (`negation.py`): "no chest pain" or
+"denies fever" never satisfies a symptom keyword, and `require_exclusion`
+entries are honoured so a "mild" hit cannot win when "severe" is also present.
 
 **Key Principle:** Red flags always escalate. Better to over-triage than under-triage.
 

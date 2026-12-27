@@ -2,6 +2,14 @@ medical-triage-checker
 
 
 
+## Safety documentation
+
+This is **not a medical device** and none of its ~70 triage rules has been
+reviewed by a clinician (`python3 scripts/lint_rules.py` prints the count of
+unverified rules). Before relying on it for anything real, read
+[DIVERGENCES.md](DIVERGENCES.md) - known gaps, behaviour changes, and what is
+deliberately deferred.
+
 ## Getting started
 
 To make it easy for you to get started with GitLab, here's a list of recommended next steps.

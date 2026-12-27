@@ -1,7 +1,23 @@
 *.pyc
 __pycache__/
+.pytest_cache/
 .env
 venv/
 .venv/
 .cache/
+
+# mutmut working copies (mutated sources + caches); never commit them.
+mutants/
 .aider*
+
+# Local databases contain real account data (emails, password hashes).
+# Never commit them; the schema is created on first run.
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Local Streamlit overrides may contain secrets.
+.streamlit/secrets.toml

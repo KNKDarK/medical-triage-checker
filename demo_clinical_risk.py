@@ -48,7 +48,7 @@ def demo_ami_scenario():
     if len(assessment['critical_missing_data_points']) > 3:
         print(f"  ... and {len(assessment['critical_missing_data_points']) - 3} more")
     
-    print(f"\nWORST-CASE SCENARIOS TO CONSIDER:")
+    print("\nWORST-CASE SCENARIOS TO CONSIDER:")
     for scenario in assessment['worst_case_scenarios_to_exclude'][:5]:
         print(f"  🔴 {scenario}")
     if len(assessment['worst_case_scenarios_to_exclude']) > 5:
@@ -81,11 +81,11 @@ def demo_stroke_scenario():
     for flag in assessment['red_flags_present']:
         print(f"  ⚠️ {flag}")
     
-    print(f"\nCRITICAL DATA GAPS:")
+    print("\nCRITICAL DATA GAPS:")
     for gap in assessment['critical_missing_data_points']:
         print(f"  ❌ {gap}")
     
-    print(f"\nWORST-CASE SCENARIOS:")
+    print("\nWORST-CASE SCENARIOS:")
     for scenario in assessment['worst_case_scenarios_to_exclude']:
         print(f"  🔴 {scenario}")
     
@@ -126,11 +126,11 @@ def demo_sepsis_scenario():
     for flag in assessment['red_flags_present']:
         print(f"  ⚠️ {flag}")
     
-    print(f"\nCRITICAL DATA GAPS (first 3):")
+    print("\nCRITICAL DATA GAPS (first 3):")
     for gap in assessment['critical_missing_data_points'][:3]:
         print(f"  ❌ {gap}")
     
-    print(f"\nWORST-CASE SCENARIOS (first 5):")
+    print("\nWORST-CASE SCENARIOS (first 5):")
     for scenario in assessment['worst_case_scenarios_to_exclude'][:5]:
         print(f"  🔴 {scenario}")
     
@@ -171,7 +171,7 @@ def demo_mild_scenario():
     if not assessment['worst_case_scenarios_to_exclude']:
         print("✅ NO CRITICAL SCENARIOS IDENTIFIED")
     else:
-        print(f"Scenarios to consider:")
+        print("Scenarios to consider:")
         for scenario in assessment['worst_case_scenarios_to_exclude']:
             print(f"   {scenario}")
     

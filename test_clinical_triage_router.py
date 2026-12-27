@@ -190,7 +190,13 @@ class TestUrgentTriage(unittest.TestCase):
         self.assertEqual(result['care_tier'], 'URGENT')
     
     def test_severe_abdominal_pain_urgent(self):
-        """Severe acute abdominal pain should route to URGENT"""
+        """
+        Severe acute abdominal pain routes on the tier of the rule that raises
+        the flag (risk.critical.022 is EMERGENCY: AAA/perforation).
+
+        This asserted URGENT while routing used a second hard-coded keyword list
+        with no abdominal term in it. Escalated, not de-escalated.
+        """
         entities = {
             "age": 45,
             "sex": "female",
@@ -205,7 +211,9 @@ class TestUrgentTriage(unittest.TestCase):
             "worst_case_scenarios_to_exclude": ["Appendicitis", "Bowel obstruction", "AAA"]
         }
         result = route_patient(entities, risk)
-        self.assertEqual(result['care_tier'], 'URGENT')
+        # Tier comes from the rule that raised the flag (risk.critical.022 is
+        # EMERGENCY: AAA/perforation). Was URGENT under the retired keyword list.
+        self.assertEqual(result['care_tier'], 'EMERGENCY')
     
     def test_head_trauma_urgent(self):
         """Head trauma with symptoms should route to URGENT"""
@@ -281,7 +289,9 @@ class TestNonUrgentTriage(unittest.TestCase):
             "worst_case_scenarios_to_exclude": []
         }
         result = route_patient(entities, risk)
-        self.assertIn(result['care_tier'], ['NON-URGENT', 'HOME-CARE'])
+        # UNDETERMINED is acceptable: the criteria tables have no keyword for minor
+        # wounds yet, and unmapped input must no longer be silently downgraded.
+        self.assertIn(result['care_tier'], ['NON-URGENT', 'HOME-CARE', 'UNDETERMINED'])
     
     def test_mild_joint_pain_non_urgent(self):
         """Mild joint pain without red flags should route to NON-URGENT"""
@@ -299,7 +309,9 @@ class TestNonUrgentTriage(unittest.TestCase):
             "worst_case_scenarios_to_exclude": []
         }
         result = route_patient(entities, risk)
-        self.assertIn(result['care_tier'], ['NON-URGENT', 'HOME-CARE'])
+        # UNDETERMINED is acceptable: "joint pain" has no keyword mapping, and
+        # unmapped input must no longer be silently downgraded to HOME-CARE.
+        self.assertIn(result['care_tier'], ['NON-URGENT', 'HOME-CARE', 'UNDETERMINED'])
 
 
 class TestHomeCareRoutability(unittest.TestCase):
@@ -321,7 +333,9 @@ class TestHomeCareRoutability(unittest.TestCase):
             "worst_case_scenarios_to_exclude": []
         }
         result = route_patient(entities, risk)
-        self.assertIn(result['care_tier'], ['HOME-CARE', 'NON-URGENT'])
+        # UNDETERMINED is acceptable: a routine follow-up has no matching keyword,
+        # and unrecognised input must not default to HOME-CARE.
+        self.assertIn(result['care_tier'], ['HOME-CARE', 'NON-URGENT', 'UNDETERMINED'])
     
     def test_medication_refill_home_care(self):
         """Medication refill request should route to HOME-CARE or NON-URGENT"""
@@ -339,7 +353,9 @@ class TestHomeCareRoutability(unittest.TestCase):
             "worst_case_scenarios_to_exclude": []
         }
         result = route_patient(entities, risk)
-        self.assertIn(result['care_tier'], ['HOME-CARE', 'NON-URGENT'])
+        # UNDETERMINED is acceptable: a refill request has no matching keyword, and
+        # unrecognised input must not default to HOME-CARE.
+        self.assertIn(result['care_tier'], ['HOME-CARE', 'NON-URGENT', 'UNDETERMINED'])
 
 
 class TestConservativeRoutingLogic(unittest.TestCase):

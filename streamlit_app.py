@@ -3,12 +3,49 @@ from datetime import datetime
 import re
 import urllib.parse
 import json
-from medtriage import get_db, signup_user, login_user, validate_email
-from medical_entity_extractor import extract_medical_entities
-from clinical_risk_assessment import assess_clinical_risk
-from clinical_triage_router import route_patient
+import html
+
+from medtriage import MIN_PASSWORD_LENGTH, signup_user, login_user, validate_email
+from medical_entity_extractor import extract_medical_entities, validate_extracted_entities
+from clinical_risk_assessment import assess_clinical_risk, build_vitals
+from clinical_triage_router import route_patient, tier_rank
+from assessment import DISCLAIMER, build_assessment
+from checklist import CHECKLIST_GROUPS, entities_from_checklist, vitals_from_checklist
+from handoff import build_handoff
+from precautions import return_precautions
+from understanding import (
+    correct_entities,
+    entity_signature,
+    format_findings,
+    understanding_summary,
+)
 
 GUEST_LIMIT = 2
+
+
+def escape_html(value):
+    """Escape untrusted text before it goes into an unsafe_allow_html block."""
+    return html.escape(str(value), quote=True)
+
+
+def format_vital(value, unit=""):
+    """Render a possibly-unmeasured vital sign without implying a measurement."""
+    return "not measured" if value is None else f"{value}{unit}"
+
+
+def tier_view(assessment):
+    """Flatten an Assessment into the values the report tab renders."""
+    return (
+        assessment.tier,
+        assessment.score,
+        list(assessment.red_flags),
+        [reason for reason in assessment.reasons if not reason.startswith("Red flag:")],
+        list(assessment.missing_data),
+        list(assessment.worst_case),
+        tier_rank(assessment.tier) >= tier_rank("EMERGENCY"),
+        tier_rank(assessment.tier) >= tier_rank("URGENT"),
+    )
+
 
 st.set_page_config(page_title="MedTriage Pro+", page_icon="🏥", layout="wide")
 
@@ -84,22 +121,43 @@ if "reports" not in st.session_state:
 
 if not st.session_state.authenticated and not st.session_state.is_guest:
 
+    # Emergency instructions come BEFORE any account requirement. A patient with
+    # crushing chest pain must never have to create an account to be told to
+    # call an ambulance.
+    st.error("### 🚨 If this is a medical emergency, call now")
+    st.markdown(
+        "<a href='tel:911' style='display:inline-block;padding:0.75rem 1.25rem;margin-right:0.5rem;"
+        "background:#d32f2f;color:white;border-radius:8px;text-decoration:none;font-weight:700;'>"
+        "📞 911 (US/Canada)</a>"
+        "<a href='tel:112' style='display:inline-block;padding:0.75rem 1.25rem;margin-right:0.5rem;"
+        "background:#d32f2f;color:white;border-radius:8px;text-decoration:none;font-weight:700;'>"
+        "📞 112 (EU)</a>"
+        "<a href='tel:108' style='display:inline-block;padding:0.75rem 1.25rem;"
+        "background:#d32f2f;color:white;border-radius:8px;text-decoration:none;font-weight:700;'>"
+        "📞 108 (India)</a>",
+        unsafe_allow_html=True,
+    )
+    st.caption("Chest pain, trouble breathing, fainting, heavy bleeding, one-sided weakness, "
+               "or someone who cannot be woken up: call emergency services, do not wait for this app.")
+
     st.title("🏥 MedTriage Pro+")
     st.markdown("**Medical Symptom Checker & Triage Assistant**")
-    st.caption("Sign in for full access or continue as a guest.")
+    st.caption("No account is needed to run a triage check — sign in only to save reports.")
 
-    col1, col2, col3 = st.columns([1, 1, 1])
+    # Guest access is the primary action: the triage result must not sit behind
+    # a signup wall.
+    if st.button("👤 Continue without an account", type="primary", use_container_width=True):
+        st.session_state.is_guest = True
+        st.session_state.guest_uses = 0
+        st.rerun()
+
+    col1, col2 = st.columns([1, 1])
     with col1:
         if st.button("🔑 Sign In", use_container_width=True):
             st.session_state.auth_page = "login"
     with col2:
         if st.button("📝 Sign Up", use_container_width=True):
             st.session_state.auth_page = "signup"
-    with col3:
-        if st.button("👤 Guest Access", use_container_width=True, type="secondary"):
-            st.session_state.is_guest = True
-            st.session_state.guest_uses = 0
-            st.rerun()
 
     st.divider()
 
@@ -128,7 +186,8 @@ if not st.session_state.authenticated and not st.session_state.is_guest:
         with st.form("signup_form"):
             s_user = st.text_input("Username", help="3–20 characters, letters and numbers only")
             s_email = st.text_input("Email")
-            s_pass = st.text_input("Password", type="password", help="At least 6 characters")
+            s_pass = st.text_input("Password", type="password",
+                                   help=f"At least {MIN_PASSWORD_LENGTH} characters")
             s_confirm = st.text_input("Confirm Password", type="password")
             if st.form_submit_button("Create Account", type="primary", use_container_width=True):
                 errors = []
@@ -144,8 +203,8 @@ if not st.session_state.authenticated and not st.session_state.is_guest:
                     errors.append("Invalid email format.")
                 if not s_pass:
                     errors.append("Password is required.")
-                elif len(s_pass) < 6:
-                    errors.append("Password must be at least 6 characters.")
+                elif len(s_pass) < MIN_PASSWORD_LENGTH:
+                    errors.append(f"Password must be at least {MIN_PASSWORD_LENGTH} characters.")
                 if s_pass != s_confirm:
                     errors.append("Passwords do not match.")
                 if errors:
@@ -204,13 +263,18 @@ with st.sidebar:
     gender = st.selectbox("Gender", ["Select", "Male", "Female", "Other"])
 
     st.subheader("🩺 Vitals")
+    st.caption("Leave a field blank if it was not measured — blanks are never scored.")
     c1, c2 = st.columns(2)
     with c1:
-        temp = st.number_input("Temp (°F)", 90.0, 110.0, 98.6, 0.1)
-        hr = st.number_input("Heart Rate (bpm)", 20, 250, 75, 1)
+        temp = st.number_input("Temp (°F)", 90.0, 110.0, value=None, step=0.1,
+                               placeholder="Not measured")
+        hr = st.number_input("Heart Rate (bpm)", 20, 250, value=None, step=1,
+                             placeholder="Not measured")
     with c2:
-        spo2 = st.number_input("SpO₂ (%)", 50, 100, 98, 1)
-        sbp = st.number_input("Systolic BP (mmHg)", 60, 260, 120, 1)
+        spo2 = st.number_input("SpO₂ (%)", 50, 100, value=None, step=1,
+                               placeholder="Not measured")
+        sbp = st.number_input("Systolic BP (mmHg)", 60, 260, value=None, step=1,
+                              placeholder="Not measured")
 
     st.subheader("📋 History")
     preexisting = st.multiselect("Pre-existing Conditions", [
@@ -222,19 +286,14 @@ with st.sidebar:
 
     st.divider()
     st.subheader("📍 Your Location")
-    location = st.text_input("City / ZIP code", placeholder="e.g. New York, NY or 10001")
-    if st.button("📍 Detect My Location", use_container_width=True):
-        st.info("Allow browser location access when prompted, then refresh.")
-        st.markdown("""
-            <script>
-            navigator.geolocation.getCurrentPosition(function(pos) {
-                const lat = pos.coords.latitude;
-                const lon = pos.coords.longitude;
-                const input = window.parent.document.querySelector('input[aria-label="City / ZIP code"]');
-                if (input) input.value = lat + ',' + lon;
-            });
-            </script>
-        """, unsafe_allow_html=True)
+    location = st.text_input("City / ZIP code",
+                             placeholder="e.g. New York, NY or 10001",
+                             help="Typed by you — never read from your device.")
+    st.caption(
+        "🔒 **Privacy:** the app does not request browser or device location. "
+        "Only the city or ZIP code you type is used, only to suggest nearby "
+        "clinics and to build the map links you choose to open."
+    )
 
     if st.session_state.is_guest:
         st.divider()
@@ -250,38 +309,33 @@ with st.sidebar:
 
 tab_sym, tab_pain, tab_report, tab_extract, tab_risk, tab_triage, tab_nearby = st.tabs(["🤒 Symptoms", "📍 Pain", "📄 Report", "🔍 Extract", "⚠️ Risk", "🏥 Triage", "📍 Nearby Clinics"])
 
+# The labels, their headings and the mapping of each label onto the rule
+# vocabulary all live in checklist.py, so the UI cannot offer a symptom the
+# engine has never heard of.
+_CHECKLIST_TITLES = {key: title for key, title, _ in CHECKLIST_GROUPS}
+_CHECKLIST_LABELS = {key: list(labels) for key, _, labels in CHECKLIST_GROUPS}
+
 with tab_sym:
     st.subheader("Select all that apply")
+    st.caption("These selections become the same structured findings a typed narrative would "
+               "produce — both go through one triage engine.")
     c_left, c_right = st.columns(2)
 
     with c_left:
-        emergency_sym = st.multiselect("🚨 **Severe / Emergency**", [
-            "Chest pain or pressure", "Severe shortness of breath", "Sudden weakness/numbness (one side)",
-            "Difficulty speaking", "Loss of consciousness", "Severe bleeding",
-            "Head injury with confusion", "Severe allergic reaction", "Suicidal thoughts"
-        ])
-        respiratory = st.multiselect("🫁 **Respiratory**", [
-            "Cough (dry)", "Cough (productive)", "Sore throat", "Runny nose",
-            "Congestion", "Mild shortness of breath", "Wheezing", "Sneezing"
-        ])
-        digestive = st.multiselect("🍽️ **Digestive**", [
-            "Nausea", "Vomiting", "Diarrhea", "Constipation", "Mild stomach ache",
-            "Severe abdominal pain", "Heartburn", "Loss of appetite"
-        ])
+        emergency_sym = st.multiselect(_CHECKLIST_TITLES["emergency"],
+                                       _CHECKLIST_LABELS["emergency"])
+        respiratory = st.multiselect(_CHECKLIST_TITLES["respiratory"],
+                                     _CHECKLIST_LABELS["respiratory"])
+        digestive = st.multiselect(_CHECKLIST_TITLES["digestive"],
+                                   _CHECKLIST_LABELS["digestive"])
 
     with c_right:
-        general = st.multiselect("🌡️ **General / Systemic**", [
-            "Fever (feeling hot)", "Chills", "Fatigue", "Body aches",
-            "Night sweats", "Dizziness", "Fainting", "Unexplained weight loss"
-        ])
-        neuro = st.multiselect("🧠 **Neurological**", [
-            "Headache (mild)", "Headache (severe)", "Blurred vision",
-            "Numbness/tingling", "Tremors", "Confusion", "Seizure"
-        ])
-        skin = st.multiselect("🧴 **Skin / Wounds**", [
-            "Rash", "Itching", "Swelling", "Bruising", "Cut / wound",
-            "Burn", "Signs of infection (redness, warmth)", "Skin discoloration"
-        ])
+        general = st.multiselect(_CHECKLIST_TITLES["general"],
+                                 _CHECKLIST_LABELS["general"])
+        neuro = st.multiselect(_CHECKLIST_TITLES["neuro"],
+                               _CHECKLIST_LABELS["neuro"])
+        skin = st.multiselect(_CHECKLIST_TITLES["skin"],
+                              _CHECKLIST_LABELS["skin"])
 
     duration = st.slider("📅 Days with these symptoms", 1, 30, 1)
 
@@ -304,62 +358,44 @@ with tab_pain:
 all_symptoms = emergency_sym + general + respiratory + digestive + neuro + skin
 has_any_symptom = bool(all_symptoms or pain_level > 0 or pain_loc)
 
-red_flags, yellow_flags = [], []
-is_emergency = False
-needs_doctor = False
-triage_label = "NONE"
-severity_score = 0
+# One engine for both front doors. The checklist selections are translated into
+# the same canonical entities the free-text extractor produces (checklist.py),
+# measured vitals are added only where a value exists, and the shared assessment
+# turns that into one frozen result. The old second scorer that lived here is
+# gone: there is no parallel threshold table left to drift from the rules.
+_entities = entities_from_checklist(
+    age=age,
+    sex=gender,
+    pain_level=pain_level,
+    pain_locations=pain_loc,
+    pain_nature=pain_nature if pain_level > 0 else "",
+    duration_days=duration,
+    preexisting_conditions=preexisting,
+    emergency_symptoms=emergency_sym,
+    general_symptoms=general,
+    respiratory_symptoms=respiratory,
+    digestive_symptoms=digestive,
+    neuro_symptoms=neuro,
+    skin_symptoms=skin,
+)
 
-if has_any_symptom:
-    if temp >= 103:    red_flags.append(f"Very high fever ({temp}°F)")
-    elif temp >= 100.4: yellow_flags.append(f"Elevated temperature ({temp}°F)")
-    if hr > 120 or hr < 50: red_flags.append(f"Critical heart rate ({hr} bpm)")
-    elif hr > 100 or hr < 60: yellow_flags.append(f"Abnormal heart rate ({hr} bpm)")
-    if spo2 < 90: red_flags.append(f"Critical oxygen level ({spo2}%)")
-    elif spo2 < 95: yellow_flags.append(f"Low oxygen saturation ({spo2}%)")
-    if sbp > 180 or sbp < 80: red_flags.append(f"Critical blood pressure ({sbp} mmHg)")
-    elif sbp > 140 or sbp < 90: yellow_flags.append(f"Elevated blood pressure ({sbp} mmHg)")
+try:
+    _vitals = vitals_from_checklist(
+        temperature_f=temp, heart_rate=hr, spo2=spo2, systolic_bp=sbp
+    )
+except ValueError as exc:
+    # An implausible reading is a data-entry error. Refuse it loudly instead of
+    # scoring it as if it had been measured.
+    st.error(f"⚠️ Please re-check your vital signs: {exc}")
+    st.stop()
 
-    if pain_level >= 8: red_flags.append(f"Severe pain ({pain_level}/10)")
-    elif pain_level >= 5: yellow_flags.append(f"Significant pain ({pain_level}/10)")
+ASSESSMENT = build_assessment(_entities, _vitals)
 
-    if "Fever (feeling hot)" in general and temp >= 102:
-        yellow_flags.append("Fever with elevated temperature")
-    if duration >= 7: yellow_flags.append(f"Symptoms persisting {duration} days")
-    if "None" not in preexisting:
-        conds = [c for c in preexisting if c != "None"]
-        yellow_flags.append(f"Pre-existing: {', '.join(conds)}")
-    if "Pregnancy" in preexisting and any(s in emergency_sym for s in ["Chest pain or pressure", "Severe shortness of breath", "Severe bleeding"]):
-        red_flags.append("Pregnancy with critical symptoms")
-
-    crit_symptoms = {"Chest pain or pressure", "Severe shortness of breath",
-                     "Sudden weakness/numbness (one side)", "Difficulty speaking",
-                     "Loss of consciousness", "Severe bleeding",
-                     "Head injury with confusion", "Severe allergic reaction",
-                     "Suicidal thoughts", "Severe abdominal pain", "Seizure"}
-    is_emergency = bool(set(emergency_sym) & crit_symptoms) or bool(red_flags) or pain_level >= 9
-    is_emergency = is_emergency or ("Fainting" in general and age >= 60)
-
-    needs_doctor = (temp >= 102) or len(yellow_flags) >= 3 or duration >= 7
-    needs_doctor = needs_doctor or pain_level >= 5
-    needs_doctor = needs_doctor or "Headache (severe)" in neuro
-    needs_doctor = needs_doctor or ("Signs of infection (redness, warmth)" in skin)
-    needs_doctor = needs_doctor or ("Chest" in pain_loc and pain_level >= 4)
-    needs_doctor = needs_doctor or {"Vomiting", "Diarrhea"}.issubset(set(digestive))
-
-    triage_label = "EMERGENCY" if is_emergency else "NEEDS DOCTOR" if needs_doctor else "HOME CARE"
-
-    score = 0
-    score += min(temp - 97, 15) if temp > 99 else 0
-    score += min((160 - sbp) / 3, 10) if sbp > 140 or sbp < 90 else 0
-    score += min((hr - 70) / 3, 10) if hr > 100 or hr < 60 else 0
-    score += min((100 - spo2) * 2, 10) if spo2 < 95 else 0
-    score += pain_level * 3
-    score += len(red_flags) * 8
-    score += len(yellow_flags) * 4
-    score += len(emergency_sym) * 5
-    score += min(duration, 14)
-    severity_score = min(int(score), 100)
+(
+    triage_tier, severity_score, red_flags, reasons,
+    missing_data, worst_case, is_emergency, needs_doctor,
+) = tier_view(ASSESSMENT)
+unmeasured_vitals = list(ASSESSMENT.unmeasured_vitals)
 
 HEALTH_TIPS = {
     "EMERGENCY": [
@@ -369,19 +405,31 @@ HEALTH_TIPS = {
         "📋 Have your medication list and ID ready for the hospital.",
         "🧊 If bleeding, apply firm pressure with a clean cloth.",
     ],
-    "NEEDS DOCTOR": [
+    "URGENT": [
         "📞 Call your doctor's office first — they may have same-day openings.",
         "🏥 Urgent care centers are usually faster than ER for non-life-threatening issues.",
         "💧 Stay hydrated and rest while waiting for your appointment.",
         "📝 Write down your symptoms and questions before the visit.",
         "💊 Keep taking prescribed medications unless told otherwise.",
     ],
-    "HOME CARE": [
+    "NON-URGENT": [
+        "📅 Book a routine appointment — this is not an emergency today.",
+        "📝 Note when symptoms started and what makes them better or worse.",
+        "💊 Ask a pharmacist before starting any over-the-counter medicine.",
+        "🚨 Go to urgent care or call emergency services if things get worse.",
+    ],
+    "HOME-CARE": [
         "😴 Rest is the best medicine — give your body time to recover.",
         "💧 Drink plenty of water and avoid caffeine/alcohol.",
         "🌡️ Monitor your temperature twice daily.",
         "🍵 Soup, herbal tea, and light foods are easier on digestion.",
         "📅 If symptoms persist beyond 7 days, see a doctor.",
+    ],
+    "UNDETERMINED": [
+        "❔ Your answers did not match a rule this tool knows — that is not a clean bill of health.",
+        "📝 Add more detail (or use the Extract tab with a full sentence) and re-run the check.",
+        "📞 Contact a clinician today if you are worried, and describe what is happening.",
+        "🚨 Call emergency services immediately if you feel very unwell or get worse.",
     ],
 }
 
@@ -392,6 +440,13 @@ BODY_MAP = [
     ("💪", "Shoulder"), ("🤚", "Arm / Hand"),
     ("🦵", "Leg / Foot"), ("🦴", "Joints"),
 ]
+
+# Persistent banner: shown before the tier, on every result and every export.
+# The computed tier stays visible next to the emergency actions - the point is
+# to be useful in the first 30 seconds while being clear about what this is.
+st.caption(
+    f"⚠️ **{DISCLAIMER}** — ruleset `{ASSESSMENT.ruleset_version[:12]}`"
+)
 
 with tab_report:
     if not has_any_symptom:
@@ -422,24 +477,122 @@ with tab_report:
         if not has_any_symptom:
             st.session_state._report_counted = False
 
+        # ------------------------------------------------------------------
+        # "Here's what I understood" - shown BEFORE the tier, and editable.
+        # The extractor works from a phrase list, so a patient who sees that
+        # "tight chest" did not become "chest pain" can fix it instead of
+        # silently receiving a less urgent tier.
+        # ------------------------------------------------------------------
+        # Keep the extraction as it was, so the handoff can show the original
+        # wording next to whatever the patient changes below.
+        _extracted_entities = dict(_entities)
+        _understood = understanding_summary(_entities, _vitals)
+        _signature = entity_signature(_entities, _vitals)
+        if st.session_state.get("_understood_signature") != _signature:
+            st.session_state["_understood_signature"] = _signature
+            st.session_state["understood_findings"] = format_findings(_understood["findings"])
+            st.session_state["understood_denials"] = format_findings(_understood["denials"])
+            st.session_state["understood_timeline"] = _understood["timeline"]
+
+        with st.expander("📝 Here's what I understood — correct anything before you use this",
+                         expanded=True):
+            st.caption(
+                "This is exactly what the rules see. If a symptom is missing or wrong, "
+                "change it here and the tier below updates."
+            )
+            _who = []
+            if _understood["age"] is not None:
+                _who.append(f"age {_understood['age']}")
+            if _understood["sex"]:
+                _who.append(str(_understood["sex"]))
+            st.markdown(
+                "**Profile:** " + (escape_html(", ".join(_who)) if _who else "not stated")
+                + (" &nbsp;|&nbsp; **Conditions:** " + escape_html(", ".join(_understood["conditions"]))
+                   if _understood["conditions"] else "")
+            )
+            col_f, col_d = st.columns(2)
+            with col_f:
+                findings_text = st.text_area(
+                    "Symptoms I found (comma separated)",
+                    key="understood_findings", height=90,
+                    help="These are the findings the rules matched.",
+                )
+            with col_d:
+                denials_text = st.text_area(
+                    "Symptoms I do NOT have (comma separated)",
+                    key="understood_denials", height=90,
+                    help="Denials are kept separate and never scored as findings.",
+                )
+            timeline_text = st.text_input("Timeline", key="understood_timeline",
+                                          help="e.g. 3 days, since yesterday")
+
+            if _understood["warning"]:
+                # Adult thresholds only: say so before the numbers are read.
+                st.warning(escape_html(_understood["warning"]))
+
+            _measured = ", ".join(
+                f"{key} {value}" for key, value in _understood["measured_vitals"].items()
+            ) or "nothing measured"
+            st.markdown(f"**Measured:** {escape_html(_measured)}")
+            if _understood["unmeasured_vitals"]:
+                st.caption(
+                    "Not measured (never scored as normal): "
+                    + escape_html(", ".join(_understood["unmeasured_vitals"]))
+                )
+
+        # Corrections run before the tier, so what is displayed below is what was
+        # scored - there is no second, invisible copy of the findings.
+        _entities = correct_entities(
+            _entities,
+            findings=findings_text,
+            denials=denials_text,
+            timeline=timeline_text,
+        )
+        # True when the patient changed what the rules will see. The original
+        # words are untouched either way and are shown in the handoff card.
+        _edited = (
+            list(_entities["symptoms_found"]) != list(_extracted_entities["symptoms_found"])
+            or list(_entities["negated_symptoms"]) != list(_extracted_entities["negated_symptoms"])
+            or _entities["timeline_onset"] != _extracted_entities["timeline_onset"]
+        )
+        ASSESSMENT = build_assessment(_entities, _vitals)
+        (
+            triage_tier, severity_score, red_flags, reasons,
+            missing_data, worst_case, is_emergency, needs_doctor,
+        ) = tier_view(ASSESSMENT)
+
         triage_color = "#d32f2f" if is_emergency else "#fbc02d" if needs_doctor else "#388e3c"
 
         st.subheader("📋 Triage Assessment")
         col_alert, col_score = st.columns([2, 1])
         with col_alert:
-            if is_emergency:
-                st.error("### 🚨 URGENT — EMERGENCY CARE REQUIRED")
-                st.markdown("Call **911** immediately. Do not wait.", unsafe_allow_html=True)
-            elif needs_doctor:
-                st.warning("### 📅 SCHEDULE A DOCTOR VISIT")
-                st.markdown("Contact your PCP or visit Urgent Care today.", unsafe_allow_html=True)
-            else:
+            if triage_tier == "EMERGENCY":
+                st.error("### 🚨 EMERGENCY — GET EMERGENCY CARE NOW")
+                st.markdown("Call **911** (US/Canada), **112** (EU) or **108** (India) "
+                            "immediately. Do not drive yourself.", unsafe_allow_html=True)
+            elif triage_tier == "URGENT":
+                st.warning("### ⚠️ URGENT — BE SEEN TODAY")
+                st.markdown("Contact your doctor or visit an urgent care center today. "
+                            "Call emergency services if you get worse.", unsafe_allow_html=True)
+            elif triage_tier == "NON-URGENT":
+                st.info("### 📅 NON-URGENT — BOOK A ROUTINE VISIT")
+                st.markdown("This does not look like an emergency, but it should be checked. "
+                            "Arrange an appointment in the next few days.", unsafe_allow_html=True)
+            elif triage_tier == "HOME-CARE":
                 st.success("### 🏡 HOME CARE & MONITORING")
                 st.markdown("Rest, hydrate, and monitor symptoms.", unsafe_allow_html=True)
+            else:
+                st.warning("### ❔ UNDETERMINED — NOT A CLEAN BILL OF HEALTH")
+                st.markdown("Nothing in the rules matched what you entered, so this tool "
+                            "cannot classify it. Contact a clinician today, and call "
+                            "emergency services if you feel very unwell.",
+                            unsafe_allow_html=True)
         with col_score:
-            st.metric("Triage Level", triage_label, delta_color="off")
+            st.metric("Care tier", triage_tier, delta_color="off")
             st.metric("Pain Level", f"{pain_level}/10" if pain_level > 0 else "None")
             st.metric("Duration", f"{duration} day(s)")
+
+        st.caption(f"⚠️ **{DISCLAIMER}** — ruleset `{ASSESSMENT.ruleset_version}`")
 
         bar_color = "#d32f2f" if severity_score >= 60 else "#fbc02d" if severity_score >= 30 else "#388e3c"
         st.markdown(f"""
@@ -451,20 +604,40 @@ with tab_report:
         </div>
         """, unsafe_allow_html=True)
 
-        with st.expander("🚩 Red Flags & Warnings", expanded=bool(red_flags or yellow_flags)):
+        with st.expander("🚩 Why this tier — flags, findings, missing data",
+                         expanded=bool(red_flags or reasons)):
             col_r, col_y = st.columns(2)
             with col_r:
+                st.markdown("**Red flags**")
                 if red_flags:
                     for f in red_flags:
-                        st.markdown(f"- <span class='circle-red'></span> **{f}**", unsafe_allow_html=True)
+                        st.markdown(f"- <span class='circle-red'></span> **{escape_html(f)}**", unsafe_allow_html=True)
                 else:
                     st.caption("No red flags detected.")
             with col_y:
-                if yellow_flags:
-                    for f in yellow_flags:
-                        st.markdown(f"- <span class='circle-yellow'></span> {f}", unsafe_allow_html=True)
+                st.markdown("**What the engine saw**")
+                if reasons:
+                    for reason in reasons:
+                        st.markdown(f"- <span class='circle-yellow'></span> {escape_html(reason)}", unsafe_allow_html=True)
                 else:
-                    st.caption("No yellow flags detected.")
+                    st.caption("No matching findings.")
+
+            if missing_data:
+                st.markdown("**Missing data** (not measured is not normal)")
+                for item in missing_data:
+                    st.markdown(f"- {escape_html(item)}")
+
+            if worst_case:
+                st.markdown("**What a clinician would want to exclude**")
+                for item in worst_case:
+                    st.markdown(f"- {escape_html(item)}")
+
+        with st.expander("🛑 Return precautions — what would change this advice",
+                         expanded=not (is_emergency or needs_doctor)):
+            st.caption("Every line has a time bound. The emergency list comes from the red-flag "
+                       "rules, not from a separate hand-written list.")
+            for precaution in return_precautions(triage_tier):
+                st.markdown(f"- {escape_html(precaution)}")
 
         st.divider()
 
@@ -473,10 +646,12 @@ with tab_report:
         with col1:
             st.subheader("🩺 Vitals Overview")
             vc1, vc2, vc3, vc4 = st.columns(4)
-            vc1.metric("Temp", f"{temp}°F")
-            vc2.metric("HR", f"{hr} bpm")
-            vc3.metric("SpO₂", f"{spo2}%")
-            vc4.metric("BP", f"{sbp} mmHg")
+            vc1.metric("Temp", format_vital(temp, "°F"))
+            vc2.metric("HR", format_vital(hr, " bpm"))
+            vc3.metric("SpO₂", format_vital(spo2, "%"))
+            vc4.metric("BP (systolic)", format_vital(sbp, " mmHg"))
+            if unmeasured_vitals:
+                st.caption("Not measured: " + ", ".join(unmeasured_vitals))
 
             with st.expander("🧾 Symptoms Detail"):
                 cats = [
@@ -512,7 +687,7 @@ with tab_report:
         col_tips, col_contacts = st.columns(2)
         with col_tips:
             st.subheader("💡 Health Tips")
-            tips = HEALTH_TIPS.get(triage_label, HEALTH_TIPS["HOME CARE"])
+            tips = HEALTH_TIPS.get(triage_tier, HEALTH_TIPS["UNDETERMINED"])
             for tip in tips:
                 color = "#d32f2f" if is_emergency else "#fbc02d" if needs_doctor else "#388e3c"
                 st.markdown(
@@ -540,6 +715,25 @@ with tab_report:
 
         st.divider()
 
+        # Copyable handoff: available to everyone. A patient who has been told to
+        # be seen today needs something to hand over, not an upsell.
+        st.subheader("🧾 What to tell the clinician")
+        st.caption("Copy this. It contains only what this tool recorded, plus what it did not.")
+        _handoff = build_handoff(_entities, _vitals, ASSESSMENT, corrected=_edited)
+        # st.code renders its content as plain text (Streamlit escapes it) and
+        # gives the copy button; the download is .txt. Nothing here is passed
+        # through unsafe_allow_html, so user text can never become markup.
+        st.code(_handoff, language="")
+        st.download_button(
+            "📥 Download clinician handoff (.txt)",
+            data=_handoff,
+            file_name=f"triage_handoff_{datetime.now().strftime('%Y%m%d_%H%M')}.txt",
+            mime="text/plain",
+            use_container_width=True,
+        )
+
+        st.divider()
+
         if st.session_state.is_guest:
             st.info(f"🔒 Guest — {remaining}/{GUEST_LIMIT} checks left. Sign up to download summaries and unlock all features.")
             st.markdown(
@@ -556,6 +750,11 @@ with tab_report:
                 med_str = meds if meds.strip() else "None reported"
                 allergy_str = allergies if allergies.strip() else "None reported"
 
+                finding_str = ", ".join(_entities["symptoms_found"]) or "None reported"
+                denied_str = ", ".join(_entities["negated_symptoms"]) or "None reported"
+                missing_str = "; ".join(missing_data) if missing_data else "Nothing recorded"
+                worst_str = ", ".join(worst_case) if worst_case else "Not assessed"
+
                 summary = f"""
     ╔══════════════════════════════════════════════╗
     ║          MEDICAL TRIAGE SUMMARY              ║
@@ -564,11 +763,15 @@ with tab_report:
 
     PATIENT
       Age: {age} yr  |  Gender: {gender}
-      Triage: {triage_label}  |  Severity: {severity_score}/100
+      Care tier: {triage_tier}  |  Severity: {severity_score}/100
       Duration: {duration} day(s)
 
+    WHAT WAS UNDERSTOOD
+      Findings: {finding_str}
+      Denied: {denied_str}
+
     VITALS
-      Temp: {temp}°F  |  HR: {hr} bpm  |  SpO₂: {spo2}%  |  BP: {sbp} mmHg
+      Temp: {format_vital(temp, "°F")}  |  HR: {format_vital(hr, " bpm")}  |  SpO₂: {format_vital(spo2, "%")}  |  BP: {format_vital(sbp, " mmHg")} (systolic)
 
     SYMPTOMS
       {symptom_str}
@@ -581,17 +784,30 @@ with tab_report:
       Medications: {med_str}
       Allergies: {allergy_str}
 
+    MISSING DATA
+      {missing_str}
+
+    WHAT A CLINICIAN WOULD WANT TO EXCLUDE
+      {worst_str}
+
     RECOMMENDATION
-      {triage_label}"""
-                if is_emergency:
+      {triage_tier}"""
+                if triage_tier == "EMERGENCY":
                     summary += "\n  Seek immediate emergency care — call 911 or go to ER."
-                elif needs_doctor:
+                elif triage_tier == "URGENT":
                     summary += "\n  See a doctor or visit urgent care within 24 hours."
-                else:
+                elif triage_tier == "NON-URGENT":
+                    summary += "\n  Book a routine appointment in the next few days."
+                elif triage_tier == "HOME-CARE":
                     summary += "\n  Home care with monitoring."
+                else:
+                    summary += ("\n  The rules could not classify this. Contact a clinician\n"
+                                "  today; call emergency services if you feel very unwell.")
 
                 summary += "\n\n" + "═" * 50
-                summary += "\nDisclaimer: Informational assessment only. Not a substitute\n"
+                summary += f"\n{DISCLAIMER}"
+                summary += f"\nRuleset version: {ASSESSMENT.ruleset_version}"
+                summary += "\n\nDisclaimer: Informational assessment only. Not a substitute\n"
                 summary += "for professional medical advice. Consult a qualified\n"
                 summary += "healthcare provider for any health concerns."
                 summary += "\n" + "═" * 50
@@ -607,7 +823,7 @@ with tab_report:
                 )
 
             report_entry = {
-                "time": now_str, "triage": triage_label, "severity": severity_score,
+                "time": now_str, "triage": triage_tier, "severity": severity_score,
                 "pain": pain_level, "symptoms": len(all_symptoms),
             }
             st.session_state.reports.insert(0, report_entry)
@@ -617,11 +833,13 @@ with tab_report:
             if st.session_state.reports:
                 with st.expander("📜 Session History", expanded=False):
                     for i, r in enumerate(st.session_state.reports[:10]):
-                        c = "#d32f2f" if r["triage"] == "EMERGENCY" else "#fbc02d" if r["triage"] == "NEEDS DOCTOR" else "#388e3c"
+                        c = ("#d32f2f" if r["triage"] == "EMERGENCY"
+                             else "#fbc02d" if r["triage"] in ("URGENT", "UNDETERMINED")
+                             else "#388e3c")
                         st.markdown(
                             f"<div style='padding:0.5rem;margin:0.25rem 0;border-left:3px solid {c};"
                             f"background:#fafafa;border-radius:4px;'>"
-                            f"<strong>#{i+1}</strong> {r['time']} — "
+                            f"<strong>#{i+1}</strong> {escape_html(r['time'])} — "
                             f"<span style='color:{c};font-weight:700;'>{r['triage']}</span> | "
                             f"Score: {r['severity']}/100 | Pain: {r['pain']}/10 | {r['symptoms']} symptoms"
                             f"</div>",
@@ -654,7 +872,7 @@ with tab_report:
                     f"<a href='{maps_url}' target='_blank' style='display:block;text-align:center;"
                     f"padding:0.75rem;background:{triage_color};color:white;border-radius:8px;"
                     f"text-decoration:none;font-weight:700;transition:transform 0.2s;'>"
-                    f"🗺️ Find Near {location.split(',')[0]}</a>",
+                    f"🗺️ Find Near {escape_html(location.split(',')[0])}</a>",
                     unsafe_allow_html=True,
                 )
             else:
@@ -784,24 +1002,36 @@ with tab_risk:
     )
     
     st.markdown("**Optional: Vital Signs**")
+    st.caption("Blank = not measured. Unmeasured vitals are reported as missing data, never assumed normal.")
     col_v1, col_v2, col_v3, col_v4 = st.columns(4)
     with col_v1:
-        temp_risk = st.number_input("Temperature (°F)", 90.0, 110.0, 98.6, 0.1, key="temp_risk")
+        temp_risk = st.number_input("Temperature (°F)", 90.0, 110.0, value=None, step=0.1,
+                                    key="temp_risk", placeholder="Not measured")
     with col_v2:
-        hr_risk = st.number_input("Heart Rate (bpm)", 20, 250, 75, 1, key="hr_risk")
+        hr_risk = st.number_input("Heart Rate (bpm)", 20, 250, value=None, step=1,
+                                  key="hr_risk", placeholder="Not measured")
     with col_v3:
-        spo2_risk = st.number_input("SpO₂ (%)", 50, 100, 98, 1, key="spo2_risk")
+        spo2_risk = st.number_input("SpO₂ (%)", 50, 100, value=None, step=1,
+                                    key="spo2_risk", placeholder="Not measured")
     with col_v4:
-        sbp_risk = st.number_input("Systolic BP (mmHg)", 60, 260, 120, 1, key="sbp_risk")
+        sbp_risk = st.number_input("Systolic BP (mmHg)", 60, 260, value=None, step=1,
+                                   key="sbp_risk", placeholder="Not measured")
     
     if st.button("Assess Clinical Risk", type="primary", use_container_width=True):
         try:
             # Get entities
             if entities_json_input.strip():
                 try:
-                    extracted_ents = json.loads(entities_json_input)
+                    parsed_entities = json.loads(entities_json_input)
                 except json.JSONDecodeError:
                     st.error("Invalid JSON format for entities.")
+                    st.stop()
+                try:
+                    extracted_ents = validate_extracted_entities(
+                        parsed_entities, source="pasted entities JSON"
+                    )
+                except (TypeError, ValueError) as exc:
+                    st.error(f"Invalid entities: {exc}")
                     st.stop()
             elif narrative_for_risk.strip():
                 with st.spinner("Extracting entities from narrative..."):
@@ -810,13 +1040,8 @@ with tab_risk:
                 st.error("Please provide either a narrative or extracted entities.")
                 st.stop()
             
-            # Prepare vitals
-            vitals_dict = {
-                "temperature": temp_risk,
-                "heart_rate": hr_risk,
-                "spo2": spo2_risk,
-                "blood_pressure": f"{sbp_risk}/{int(sbp_risk * 0.6)}"  # Simple diastolic estimate
-            }
+            # Prepare vitals (only what was actually measured)
+            vitals_dict = build_vitals(temp_risk, hr_risk, spo2_risk, sbp_risk)
             
             # Assess risk
             with st.spinner("Assessing clinical risk..."):
@@ -899,15 +1124,20 @@ with tab_triage:
     )
     
     st.markdown("**Step 2: Optional Vital Signs**")
+    st.caption("Blank = not measured. Unmeasured vitals are reported as missing data, never assumed normal.")
     col_t1, col_t2, col_t3, col_t4 = st.columns(4)
     with col_t1:
-        temp_triage = st.number_input("Temperature (°F)", 90.0, 110.0, 98.6, 0.1, key="temp_triage")
+        temp_triage = st.number_input("Temperature (°F)", 90.0, 110.0, value=None, step=0.1,
+                                      key="temp_triage", placeholder="Not measured")
     with col_t2:
-        hr_triage = st.number_input("Heart Rate (bpm)", 20, 250, 75, 1, key="hr_triage")
+        hr_triage = st.number_input("Heart Rate (bpm)", 20, 250, value=None, step=1,
+                                    key="hr_triage", placeholder="Not measured")
     with col_t3:
-        spo2_triage = st.number_input("SpO₂ (%)", 50, 100, 98, 1, key="spo2_triage")
+        spo2_triage = st.number_input("SpO₂ (%)", 50, 100, value=None, step=1,
+                                      key="spo2_triage", placeholder="Not measured")
     with col_t4:
-        sbp_triage = st.number_input("Systolic BP (mmHg)", 60, 260, 120, 1, key="sbp_triage")
+        sbp_triage = st.number_input("Systolic BP (mmHg)", 60, 260, value=None, step=1,
+                                     key="sbp_triage", placeholder="Not measured")
     
     if st.button("Route Patient to Care Tier", type="primary", use_container_width=True):
         try:
@@ -919,13 +1149,8 @@ with tab_triage:
             with st.spinner("Step 1: Extracting medical entities..."):
                 extracted_ents = extract_medical_entities(narrative_for_triage)
             
-            # Step 2: Assess risk
-            vitals_dict_triage = {
-                "temperature": temp_triage,
-                "heart_rate": hr_triage,
-                "spo2": spo2_triage,
-                "blood_pressure": f"{sbp_triage}/{int(sbp_triage * 0.6)}"
-            }
+            # Step 2: Assess risk (only what was actually measured)
+            vitals_dict_triage = build_vitals(temp_triage, hr_triage, spo2_triage, sbp_triage)
             with st.spinner("Step 2: Assessing clinical risk..."):
                 risk_assessment = assess_clinical_risk(extracted_ents, vitals_dict_triage)
             
@@ -941,20 +1166,22 @@ with tab_triage:
                 'EMERGENCY': '#d32f2f',
                 'URGENT': '#fbc02d',
                 'NON-URGENT': '#2196f3',
-                'HOME-CARE': '#388e3c'
+                'HOME-CARE': '#388e3c',
+                'UNDETERMINED': '#616161'
             }.get(tier, '#999')
-            
+
             tier_emoji = {
                 'EMERGENCY': '🚨',
                 'URGENT': '⚠️',
                 'NON-URGENT': 'ℹ️',
-                'HOME-CARE': '✅'
+                'HOME-CARE': '✅',
+                'UNDETERMINED': '❔'
             }.get(tier, '•')
             
             st.markdown(f"""
             <div style='padding: 1.5rem; border-radius: 8px; background-color: {tier_color}20; border-left: 4px solid {tier_color}; margin: 1rem 0;'>
                 <h3 style='color: {tier_color}; margin-top: 0;'>{tier_emoji} {tier}</h3>
-                <p style='margin: 0.5rem 0; font-size: 1.1rem;'><strong>{triage_decision['clinical_justification']}</strong></p>
+                <p style='margin: 0.5rem 0; font-size: 1.1rem;'><strong>{escape_html(triage_decision['clinical_justification'])}</strong></p>
             </div>
             """, unsafe_allow_html=True)
             
@@ -992,8 +1219,8 @@ with tab_triage:
                 with workflow_col3:
                     st.markdown("**Step 3: Routing**")
                     st.markdown(f"- **Care Tier: {tier}**")
-                    st.markdown(f"- Philosophy: Conservative")
-                    st.markdown(f"- Status: Routed")
+                    st.markdown("- Philosophy: Conservative")
+                    st.markdown("- Status: Routed")
             
             # Download decision
             decision_json = json.dumps(triage_decision, indent=2)
@@ -1014,7 +1241,9 @@ with tab_triage:
         "• 🚨 **EMERGENCY**: Life-threatening → Call 911 / Go to ER NOW\n"
         "• ⚠️ **URGENT**: Serious symptoms → Visit ER/Urgent Care TODAY\n"
         "• ℹ️ **NON-URGENT**: Minor issues → Schedule routine visit\n"
-        "• ✅ **HOME-CARE**: Stable/minor → Manage at home with monitoring\n\n"
+        "• ✅ **HOME-CARE**: Stable/minor → Manage at home with monitoring\n"
+        "• ❔ **UNDETERMINED**: Not enough (or not recognised) information → this is NOT reassurance; "
+        "collect more detail or contact a clinician\n\n"
         "**Philosophy**: 'When in doubt, route UP' — Conservative approach prioritizes patient safety."
     )
     if not has_any_symptom:
@@ -1036,7 +1265,7 @@ with tab_triage:
                 f"<a href='{maps_url}' target='_blank' class='pulse-glow' style='display:inline-block;"
                 f"padding:1rem 2rem;background:#d32f2f;color:white;border-radius:8px;"
                 f"text-decoration:none;font-weight:700;font-size:1.2rem;'>"
-                f"📍 Show Emergency Rooms near {loc_clean}</a>",
+                f"📍 Show Emergency Rooms near {escape_html(loc_clean)}</a>",
                 unsafe_allow_html=True,
             )
             st.markdown("""
@@ -1061,7 +1290,7 @@ with tab_triage:
                     f"<a href='https://www.google.com/maps/search/{q_urgent}' target='_blank' "
                     f"style='display:block;text-align:center;padding:1rem;background:#fbc02d;"
                     f"color:#333;border-radius:8px;text-decoration:none;font-weight:700;'>"
-                    f"🏥 Urgent Care near {loc_clean.split(',')[0]}</a>",
+                    f"🏥 Urgent Care near {escape_html(loc_clean.split(',')[0])}</a>",
                     unsafe_allow_html=True,
                 )
             with u2:
@@ -1069,7 +1298,7 @@ with tab_triage:
                     f"<a href='https://www.google.com/maps/search/{q_pcp}' target='_blank' "
                     f"style='display:block;text-align:center;padding:1rem;background:#fff3e0;"
                     f"color:#333;border-radius:8px;text-decoration:none;font-weight:700;'>"
-                    f"👨‍⚕️ PCP near {loc_clean.split(',')[0]}</a>",
+                    f"👨‍⚕️ PCP near {escape_html(loc_clean.split(',')[0])}</a>",
                     unsafe_allow_html=True,
                 )
             st.markdown("""
@@ -1083,6 +1312,22 @@ with tab_triage:
             </div>
             """, unsafe_allow_html=True)
 
+        elif triage_tier == "UNDETERMINED":
+            # "We could not classify this" is not a reassuring tier: send the
+            # patient to a clinician, never to the self-care panel.
+            st.warning("### ❔ Undetermined — Find a Clinician")
+            st.markdown("Nothing in the rules matched what you entered, so this tool cannot "
+                        "classify it. Contact a clinician today, or visit an urgent care "
+                        "center. Call emergency services if you feel very unwell.")
+            q_urgent = urllib.parse.quote(f"Urgent Care near {loc_clean}")
+            st.markdown(
+                f"<a href='https://www.google.com/maps/search/{q_urgent}' target='_blank' "
+                f"style='display:block;text-align:center;padding:1rem;background:#fbc02d;"
+                f"color:#333;border-radius:8px;text-decoration:none;font-weight:700;'>"
+                f"🏥 Urgent Care near {escape_html(loc_clean.split(',')[0])}</a>",
+                unsafe_allow_html=True,
+            )
+
         else:
             st.success("### 🏡 Self-Care — Nearby Resources")
             st.markdown("Monitor symptoms at home. Here are useful nearby places:")
@@ -1094,7 +1339,7 @@ with tab_triage:
                     f"<a href='https://www.google.com/maps/search/{q_pharm}' target='_blank' "
                     f"style='display:block;text-align:center;padding:1rem;background:#388e3c;"
                     f"color:white;border-radius:8px;text-decoration:none;font-weight:700;'>"
-                    f"💊 Pharmacy near {loc_clean.split(',')[0]}</a>",
+                    f"💊 Pharmacy near {escape_html(loc_clean.split(',')[0])}</a>",
                     unsafe_allow_html=True,
                 )
             with u2:
@@ -1102,7 +1347,7 @@ with tab_triage:
                     f"<a href='https://www.google.com/maps/search/{q_clinic}' target='_blank' "
                     f"style='display:block;text-align:center;padding:1rem;background:#e8f5e9;"
                     f"color:#333;border-radius:8px;text-decoration:none;font-weight:700;'>"
-                    f"🏪 Walk-in Clinic near {loc_clean.split(',')[0]}</a>",
+                    f"🏪 Walk-in Clinic near {escape_html(loc_clean.split(',')[0])}</a>",
                     unsafe_allow_html=True,
                 )
             st.markdown("""
