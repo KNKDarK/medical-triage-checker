@@ -178,7 +178,7 @@ function Get-PythonPath {
         $found = Get-Command $candidate -ErrorAction SilentlyContinue
         if ($found) { return $found.Source }
     }
-    Stop-WithError 'no python on PATH — install Python 3.9+ from python.org (tick "Add python.exe to PATH") or set PYTHON=C:\path\to\python.exe'
+    Stop-WithError 'no python on PATH — install Python 3.11+ from python.org (tick "Add python.exe to PATH") or set PYTHON=C:\path\to\python.exe'
 }
 
 $script:Python = Get-PythonPath
@@ -191,9 +191,11 @@ if ($LASTEXITCODE -ne 0) { $pyVersion = 'unknown' }
 Write-LauncherLog 'INFO' "python: $script:Python (version $pyVersion)"
 Write-LauncherLog 'DEBUG' "python selection: $(if ($env:PYTHON) { "PYTHON=$($env:PYTHON)" } else { '.venv then PATH lookup' })"
 
-& $script:Python -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)" 2>$null
+# 3.11 is a hard floor, not a preference: streamlit>=1.66 dropped 3.10, and the
+# launcher installs streamlit from requirements.txt.
+& $script:Python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" 2>$null
 if ($LASTEXITCODE -ne 0) {
-    Stop-WithError "$script:Python is older than 3.9 (the app uses dict | dict and removesuffix)"
+    Stop-WithError "$script:Python is older than 3.11 (streamlit>=1.69 requires Python 3.11 or newer)"
 }
 
 function Test-Streamlit {

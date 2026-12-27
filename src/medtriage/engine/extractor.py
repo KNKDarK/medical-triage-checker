@@ -488,12 +488,14 @@ EXPERIENCER_VALUES = frozenset({"patient", "other"})
 #: Measurements this module can read out of a narrative.
 FREE_TEXT_VITALS = ("temperature", "heart_rate", "spo2", "systolic_bp")
 
-#: Short labels used in the patient-facing warnings.
+#: Human label and unit suffix for each reading, used in patient-facing text.
+#: Written the way a person writes them ("98%", "118 bpm"), never as the engine's
+#: key - "heart_rate 118" is a log line, not something to show a patient.
 VITAL_LABELS = {
-    "temperature": "temperature",
-    "heart_rate": "HR",
-    "spo2": "SpO2",
-    "systolic_bp": "SBP",
+    "temperature": ("Temperature", " \u00b0F"),
+    "heart_rate": ("Heart rate", " bpm"),
+    "spo2": ("SpO2", "%"),
+    "systolic_bp": ("Systolic BP", " mmHg"),
 }
 
 _TEMP_PATTERN = re.compile(
@@ -510,10 +512,14 @@ _BP_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-#: A bare systolic reading ("sbp 400", "systolic was 85") with no diastolic.
+#: A bare systolic reading with no diastolic: "sbp 400", "systolic was 85", and
+#: also "bp 400" / "blood pressure 20". The last two used to be invisible: the
+#: patient typed a number that cannot be a real reading and got no warning at all,
+#: because only the ``120/80`` shape was recognised. A trailing dose ("bp 400 mg")
+#: is not a reading, so units are excluded.
 _SBP_PATTERN = re.compile(
-    r"\b(?:sbp|systolic(?:\s+(?:bp|pressure|blood\s+pressure))?)\b[^\d\n]{0,12}"
-    r"(?P<value>\d{2,3})",
+    r"\b(?:sbp|systolic(?:\s+(?:bp|pressure|blood\s+pressure))?|bp|b/p|blood\s+pressure)\b"
+    r"[^\d\n]{0,12}(?P<value>(?>\d{2,3}))(?!\s*(?:mg|mcg|ml|kg|g|%|x)\b)",
     re.IGNORECASE,
 )
 
@@ -654,12 +660,22 @@ def extract_vitals(narrative: str) -> VitalsRead:
         # 180.0 reads worse than 180 on a handoff card, so whole numbers stay ints.
         if isinstance(value, float) and value.is_integer():
             value = int(value)
+        label, suffix = VITAL_LABELS[name]
         try:
             built = build_vitals(**{name: value})
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError):
+            # One plain sentence with a human label. The engine's exception text
+            # repeats the advice in its own words and names the field
+            # ("heart_rate"), which is a log line rather than something to show.
+            # The one thing worth keeping from it is the likely unit slip: "39 F"
+            # is a real temperature in Celsius.
+            unit_hint = ""
+            if name == "temperature" and 26.0 <= value <= 46.0:
+                unit_hint = " Did you mean \u00b0C?"
             read.warnings.append(
-                f"couldn't score {VITAL_LABELS[name]} {value:g} \u2014 please double-check "
-                f"the value and the unit ({exc})"
+                f"{label} {value:g}{suffix} is outside the range this form can check."
+                f"{unit_hint} Double-check the number and the unit. "
+                "It has not been added to the card."
             )
             return
         read.values.update(built)

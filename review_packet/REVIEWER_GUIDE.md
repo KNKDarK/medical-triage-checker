@@ -53,7 +53,7 @@ and any age, sex or vitals) and two empty columns:
 * `clinician_red_flags` — the concerns you would want a colleague to know about.
 
 Fill those in **before** opening `cases_engine_reference.csv`, which holds what
-the engine currently answers for the same 55 cases. Then compare. Every
+the engine currently answers for the same 74 cases. Then compare. Every
 disagreement is useful: it is either a rule to change or a case to add.
 
 The reference sheet also carries the `ruleset_version` (6f9847a3b9300668…), which

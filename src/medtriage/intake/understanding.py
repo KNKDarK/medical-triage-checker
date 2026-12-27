@@ -17,6 +17,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional
 
 from medtriage.engine.extractor import validate_extracted_entities
+from medtriage.engine.rules import all_rules
 from medtriage.engine.text_normalisation import normalise, tidy
 
 __all__ = [
@@ -29,7 +30,116 @@ __all__ = [
     "subject_label",
     "for_person",
     "QUESTION_PROMPT",
+    "VITAL_DISPLAY",
+    "format_vital",
+    "absence_phrases",
+    "extreme_reading_warnings",
+    "EXTREME_READING_NOTE",
 ]
+
+#: How each measurable vital is written for a human: ``(vitals key, label, unit
+#: suffix)``. The suffix carries its own leading space where the unit is a word
+#: ("118 bpm", "88 mmHg") and none where it is a symbol ("93%", "101.4 °F").
+#: Everything patient-facing reads from this table, so a card cannot say
+#: "heart_rate 118" while the form above it says "Heart rate: 118 bpm".
+VITAL_DISPLAY = (
+    ("temperature", "Temperature", " \u00b0F"),
+    ("heart_rate", "Heart rate", " bpm"),
+    ("spo2", "SpO2", "%"),
+    ("blood_pressure", "Systolic BP", " mmHg"),
+)
+
+#: Said after an extreme-reading warning, so it cannot be read as a diagnosis.
+EXTREME_READING_NOTE = "This is a typing check, not a diagnosis."
+
+#: Rules whose patterns describe an *absence* of a normal function ("not
+#: breathing", "no pulse"). The tier those rules produce is the engine's business;
+#: the intake screen only quotes the patient's own words back to them.
+ABSENCE_RULE_PREFIX = "risk.absence."
+
+#: (key, label, unit, below, above, above_is_inclusive) for readings worth a
+#: second look before anyone acts on them. Deliberately loose and deliberately
+#: unverified: these are typing/device checks, not clinical thresholds, which is
+#: why the message says so. A high threshold is exclusive unless noted, so a
+#: textbook "140/90" does not produce a warning on every second patient.
+_EXTREME_READINGS = (
+    ("temperature", "Temperature", " \u00b0F", 95.0, 104.0, True),
+    ("heart_rate", "Heart rate", " bpm", 45.0, 140.0, False),
+    ("spo2", "SpO2", "%", 90.0, None, False),
+    ("blood_pressure", "Systolic BP", " mmHg", 90.0, 180.0, False),
+)
+
+
+def format_vital(value: Any, suffix: str) -> str:
+    """Write one reading the way a person writes it: ``98%``, ``101.4 °F``."""
+    return f"{value}{suffix}"
+
+
+def absence_phrases(narrative: Optional[str]) -> List[str]:
+    """
+    Quote the patient's own words for an absent function.
+
+    "he is not breathing" is a finding in the patient's words, but the phrase list
+    has nothing to turn it into, so the card used to show
+    ``Findings: none recorded`` for it. The tier is still the engine's decision
+    (the absence rules are untouched); this only surfaces the wording verbatim so
+    neither the patient nor the clinician sees an empty card.
+    """
+    text = str(narrative or "")
+    if not text:
+        return []
+    phrases: List[str] = []
+    seen = set()
+    for rule in all_rules():
+        if not rule.id.startswith(ABSENCE_RULE_PREFIX):
+            continue
+        for pattern in rule.patterns:
+            for match in re.finditer(pattern, text, re.IGNORECASE):
+                phrase = " ".join(match.group(0).split())
+                if phrase and phrase.lower() not in seen:
+                    seen.add(phrase.lower())
+                    phrases.append(phrase)
+    return phrases
+
+
+def extreme_reading_warnings(vitals: Optional[Dict[str, Any]]) -> List[str]:
+    """
+    Flag readings that are unusual enough to double-check before acting on them.
+
+    This is an input-sanity check, not a clinical decision: it never changes a
+    tier and it says nothing about urgency beyond the static reminder to call
+    112/108 if the number really is what was typed. It exists because the intake
+    screen has no tier to fall back on - a typed SpO2 of 60 with no comment at all
+    reads as if the form did not notice.
+    """
+    vitals = vitals or {}
+    warnings: List[str] = []
+    for key, label, suffix, below, above, above_inclusive in _EXTREME_READINGS:
+        raw = vitals.get(key)
+        if raw is None or str(raw).strip() == "":
+            continue
+        try:
+            value = float(str(raw).split("/")[0])
+        except (TypeError, ValueError):
+            continue
+        too_high = above is not None and (
+            value >= above if above_inclusive else value > above
+        )
+        if below is not None and value < below:
+            warnings.append(
+                f"{label} {format_vital(raw, suffix)} is an unusual reading to type. "
+                f"Double-check the device, the number and the unit - and if it really "
+                f"is {format_vital(raw, suffix)}, call 112 or 108 now. "
+                + EXTREME_READING_NOTE
+            )
+        elif too_high:
+            warnings.append(
+                f"{label} {format_vital(raw, suffix)} is an unusual reading to type. "
+                f"Double-check the device, the number and the unit - and if it really "
+                f"is {format_vital(raw, suffix)}, call 112 or 108 now. "
+                + EXTREME_READING_NOTE
+            )
+    return warnings
 
 #: Wording used when the narrative describes someone else. The tier is the same
 #: either way; only who the advice talks to changes.
@@ -200,13 +310,13 @@ def understanding_summary(entities: Dict[str, Any],
         key: value for key, value in vitals.items()
         if value is not None and str(value).strip() != ""
     }
-    labels = {
-        "temperature": "temperature",
-        "heart_rate": "heart rate",
-        "spo2": "SpO2",
-        "blood_pressure": "systolic blood pressure",
+    # Label + unit, never the engine's key: "heart_rate 118" is not a sentence.
+    displayed = {
+        label: format_vital(measured[key], suffix)
+        for key, label, suffix in VITAL_DISPLAY
+        if key in measured
     }
-    unmeasured = [label for key, label in labels.items() if key not in measured]
+    unmeasured = [label for key, label, _ in VITAL_DISPLAY if key not in measured]
 
     tags = {
         tidy(finding): list(values)
@@ -232,7 +342,7 @@ def understanding_summary(entities: Dict[str, Any],
         "age": entities.get("age"),
         "sex": entities.get("sex"),
         "conditions": [tidy(c) for c in entities.get("risk_factors") or []],
-        "measured_vitals": measured,
+        "measured_vitals": displayed,
         "unmeasured_vitals": unmeasured,
     }
 

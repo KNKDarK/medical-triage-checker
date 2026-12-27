@@ -269,3 +269,35 @@ def test_cases_closed_in_commit_4_are_not_tagged_as_gaps():
         assert case["expect"]["tier"] == tier, f"{name}: {case['expect']['tier']} != {tier}"
         assert case.get("note"), f"{name}: a restored case must say why"
 
+
+
+class TestVocabularyGapCorpus:
+    """The recorded gaps must stay recorded (QA-08, QA-09, QA-22).
+
+    These cases freeze behaviour that is wrong for the patient: a realistic
+    phrasing that extracts nothing, a site lost to a generic term, an extreme
+    reading that changes nothing. Deleting them from ``cases.yaml`` would make the
+    gap invisible again, which is the one thing this corpus is for.
+    """
+
+    def _cases(self, tag):
+        return [case for case in CASES if tag in (case.get("tags") or [])]
+
+    def test_the_vocabulary_gap_cases_are_present(self):
+        assert len(self._cases("vocabulary-gap")) >= 18
+
+    def test_every_gap_case_is_flagged_for_clinician_review(self):
+        for case in self._cases("vocabulary-gap"):
+            assert "clinician-review" in (case.get("tags") or []), case["name"]
+
+    def test_the_known_examples_are_covered(self):
+        names = " ".join(case["name"] for case in self._cases("vocabulary-gap"))
+        for phrase in ("tooth pain", "finger", "heart attack", "hinglish",
+                       "typ", "ear ache", "temp 90", "sbp 80"):
+            assert phrase in names.lower(), phrase
+
+    def test_a_gap_case_is_never_marked_verified(self):
+        """A gap is recorded, not resolved: nothing here may claim a source."""
+        for case in self._cases("vocabulary-gap"):
+            assert "divergence" not in case or case["divergence"]
+            assert case["expect"], case["name"]

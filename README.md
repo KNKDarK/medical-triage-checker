@@ -67,7 +67,8 @@ not serve the app to everyone on it. `--preview` (`-Preview`, alias `--lan` /
 `-Lan`) binds `0.0.0.0` and turns those checks off, which is what a preview proxy
 needs — use it only behind a proxy or on a network you trust.
 
-The launchers pick a Python 3.9+ interpreter, install `requirements.txt` into
+The launchers require a Python 3.11+ interpreter (`streamlit>=1.69` needs it;
+3.10 support was dropped in Streamlit 1.66), install `requirements.txt` into
 `.venv/` the first time, and skip a port that is already in use (up to 20 ahead).
 If Python cannot create a virtualenv they **stop** and say what to install
 (`python3-venv` on Debian/Ubuntu; the python.org installer's `venv` on Windows);

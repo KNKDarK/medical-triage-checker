@@ -7,9 +7,9 @@ name = "medical-triage-checker"
 version = "0.3.0"
 description = "Rule-based symptom triage and clinician-handoff helper (not a medical device)"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"  # streamlit>=1.66 requires 3.11; we ship >=1.69
 # Runtime dependency mirrors requirements.txt; keep the two in sync.
-dependencies = ["streamlit>=1.32"]
+dependencies = ["streamlit>=1.69,<2"]
 
 [project.optional-dependencies]
 dev = [

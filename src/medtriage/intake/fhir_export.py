@@ -149,6 +149,29 @@ def build_consult_record(entities: Optional[Dict[str, Any]] = None,
         entries.append(_observation(patient_reference, name, value, issued,
                                     observation_id=f"observation-{name}"))
 
+    # --- Age, when the card prints it ---------------------------------------
+    # The card says "WHO: 44 years old" when the patient gave an age, so leaving it
+    # out of the bundle made the two disagree. It goes in as a plain text-coded
+    # Observation - no birth date, no identifier, and no invented LOINC code.
+    age = entities.get("age")
+    if age is not None and str(age).strip() != "":
+        entries.append({
+            "resource": {
+                "resourceType": "Observation",
+                "id": "observation-age",
+                "meta": {"tag": [{"system": DRAFT_TAG_SYSTEM, "code": "draft"}]},
+                "status": "preliminary",
+                "category": [{"text": "patient-reported"}],
+                "code": _text_concept("Age"),
+                "subject": {"reference": patient_reference},
+                "effectiveDateTime": issued,
+                "valueQuantity": {"value": age, "unit": "years"},
+                "note": [_text_concept(
+                    "Draft: age as stated by the patient, not a date of birth."
+                )],
+            }
+        })
+
     # --- Conditions: chief complaint, then the scored findings ---------------
     conditions: List[Dict[str, Any]] = []
     chief = str(entities.get("chief_complaint") or "").strip()

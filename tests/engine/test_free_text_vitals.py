@@ -85,33 +85,33 @@ class TestUnitlessTemperature:
         """"temp 39 F" is not a plausible Fahrenheit reading; say so, do not score it."""
         read = extract_vitals("temp 39 F")
         assert read.values == {}
-        assert any("Celsius" in warning for warning in read.warnings)
+        assert any("Did you mean °C?" in warning for warning in read.warnings)
 
 
 class TestImpossibleValues:
     @pytest.mark.parametrize("text, label", [
-        ("HR 400", "HR"),
+        ("HR 400", "Heart rate"),
         ("SpO2 150", "SpO2"),
-        ("sbp 400", "SBP"),
-        ("temp 400°C", "temperature"),
+        ("sbp 400", "Systolic BP"),
+        ("temp 400°C", "Temperature"),
     ])
     def test_an_impossible_reading_warns_and_is_not_scored(self, text, label):
         read = extract_vitals(text)
         assert read.values == {}
         assert read.warnings and label in read.warnings[0]
-        assert "double-check" in read.warnings[0]
+        assert "Double-check the number and the unit." in read.warnings[0]
 
     def test_an_impossible_reading_does_not_crash_the_pipeline(self):
         assessment = assess_narrative("HR 400 and chest pain")
         assert assessment.tier == "EMERGENCY"
-        assert any("HR 400" in warning for warning in assessment.vitals_warnings)
+        assert any("Heart rate 400 bpm" in warning for warning in assessment.vitals_warnings)
 
     def test_the_warning_reaches_the_handoff(self):
         narrative = "HR 400 and chest pain"
         entities = extract_medical_entities(narrative)
         assessment = assess_narrative(narrative)
         card = build_handoff(entities, extract_vitals(narrative).values, assessment)
-        assert "couldn't score HR 400" in card
+        assert "Heart rate 400 bpm" in card
 
 
 class TestParityWithTheChecklist:
@@ -183,3 +183,49 @@ class TestAssessmentContract:
         assessment = assess_narrative(narrative)
         assert assessment.tier in {"EMERGENCY", "URGENT", "NON-URGENT",
                                    "HOME-CARE", "UNDETERMINED"}
+
+
+class TestBareSystolicReading:
+    """``bp 400`` with no diastolic (QA-10, QA-11).
+
+    Only the ``120/80`` shape was matched, so a bare number after "bp" - the way
+    people actually type a single reading - was invisible: no value, and no
+    warning that the value was impossible.
+    """
+
+    @pytest.mark.parametrize("text, label", [
+        ("bp 400", "Systolic BP 400 mmHg"),
+        ("bp 20", "Systolic BP 20 mmHg"),
+        ("blood pressure 400", "Systolic BP 400 mmHg"),
+    ])
+    def test_an_impossible_bare_reading_warns_and_is_not_scored(self, text, label):
+        read = extract_vitals(text)
+        assert read.values == {}
+        assert read.warnings and label in read.warnings[0]
+
+    @pytest.mark.parametrize("text, expected", [
+        ("bp 140 today", "140"),
+        ("my bp is 95", "95"),
+        ("blood pressure 120/80", "120"),
+    ])
+    def test_a_plausible_bare_reading_is_still_read(self, text, expected):
+        assert extract_vitals(text).values.get("blood_pressure") == expected
+
+    def test_a_dose_is_not_a_reading(self):
+        """"bp 400 mg twice a day" is a medication, not a blood pressure."""
+        read = extract_vitals("bp 400 mg twice a day")
+        assert read.values == {}
+        assert read.warnings == []
+
+    def test_the_warning_is_one_plain_sentence_per_reading(self):
+        warning = extract_vitals("bp 400").warnings[0]
+        assert warning.count("Double-check") == 1
+        # No engine key, no exception text, no second copy of the advice.
+        assert "systolic_bp" not in warning
+        assert "heart_rate" not in warning
+        assert "(" not in warning
+        assert warning.endswith("It has not been added to the card.")
+
+    def test_a_typed_temperature_slip_keeps_its_unit_hint(self):
+        warning = extract_vitals("temp 39 F").warnings[0]
+        assert "Did you mean °C?" in warning

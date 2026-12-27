@@ -295,7 +295,26 @@ been read by a clinician.
   39 °C (hypothermia) or as 39 °F; the UI asks for °C or °F instead.
 * An implausible free-text value does not crash and is not dropped: it becomes a
   warning in "Here's what I understood" and in the handoff
-  (`"couldn't score HR 400 — please double-check the value and the unit"`).
+  (`"Heart rate 400 bpm is outside the range this form can check. Double-check the
+  number and the unit. It has not been added to the card."`). The same now holds
+  for a bare systolic reading with no diastolic - `"bp 400"` and `"bp 20"` used to
+  be invisible, because only the `120/80` shape was matched. The warning is one
+  sentence with a human label and unit; it no longer reproduces the engine's
+  exception text (which named the field `heart_rate` and repeated the advice).
+* The **absence phrases** (`"not breathing"`, `"no pulse"`, `"not responding"`,
+  `"bleeding won't stop"`) are quoted verbatim on the handoff card under
+  `In the patient's own words (verbatim, not interpreted)`, because the phrase
+  list extracts nothing from them and the card otherwise read
+  `Findings: none recorded`. Quoting is not a diagnosis: the absence rules still
+  decide the tier, the symptom lists are untouched, and the words are only shown.
+* **Extreme-reading check (intake only).** A typed reading outside a loose range
+  (`< 95 °F` or `>= 104 °F`, `< 45` or `> 140` bpm, `SpO2 < 90%`, systolic
+  `< 90` or `> 180 mmHg`) gets a neutral "double-check the device, the number and
+  the unit" warning plus the static reminder to call 112/108 if the number really
+  is what was entered, labelled `This is a typing check, not a diagnosis.` It sets
+  no tier and is not in `rules.py`; intake mode shows no tier at all, so without
+  it a typed SpO2 of 60 sat there with no comment. The bands are unverified by a
+  clinician and are a plausibility screen, not clinical thresholds.
 * The paediatric guardrail survives both doors: for `age < 18` the adult-range
   warning is raised whether the numbers came from the checklist or from prose.
 * ConText in `negation.py`: `experiencer` (`patient` / `other`), `temporality`
@@ -438,3 +457,44 @@ Two rules stay absolute:
 2. The packet is regenerated, not edited: run the script after any rule change.
    `review_packet/*.xlsx` is ignored because it is a binary copy of the CSVs; the
    CSVs and the guide are committed so a reviewer can read them from the repo.
+
+
+## 10. Vocabulary gaps the audit measured (recorded, not patched)
+
+A read-only audit on 2026-12-27 ran realistic patient phrasings through the
+extractor. Seventeen of twenty produced **no findings at all**, which the card
+reports as `Findings: none recorded` - a true statement about the phrase list and
+a false one about the patient. Each is now a case in `tests/cases.yaml`
+(tag `vocabulary-gap`, tag `clinician-review`), so the behaviour is frozen and
+visible rather than accidental.
+
+The ones that matter most:
+
+| Phrase | Today | What a reviewer needs to decide |
+| --- | --- | --- |
+| `"tooth pain"`, `"my tooth hurts"` | no findings, `UNDETERMINED` | Is dental pain in scope? |
+| `"my leg is bleeding"`, `"my finger is bleeding"`, `"bleeding from my finger"` | no findings, `UNDETERMINED` | Only qualified/critical bleeding is in the table; unqualified `bleeding` matches nothing |
+| `"having a heart attack"` | `EMERGENCY` via a red flag, **no** symptom extracted | Add the synonym, or accept tier-without-findings? |
+| `"ear ache since morning"` | `aches` (`NON-URGENT`) | Loses the site: needs a site-bearing finding, not the generic ache |
+| `"burning when I pee"` | `burn` | Dysuria framing lost |
+| `"chest pian"`, `"shortnes of breath"` | no findings | Typo tolerance: fuzzy match, or a "did you mean?" prompt? |
+| `"sir dard"`, `"pet mein dard"`, `"bukhar"` (Hinglish) | no findings | A whole language gets zero coverage - including the cue lists (negation, experiencer, temporality) |
+
+**Why nothing was added.** A synonym is clinical content. It ships
+`verified: false`, `source: null`, `reviewer: null`, and it moves
+`ruleset_version`; none of that is allowed to happen quietly inside an
+infrastructure fix. `ruleset_version` is
+`6f9847a3b93006688118c510479bac8fde036efb42a93733c84bde47418147bd` before and
+after this work, and no rule, pattern or keyword table was touched.
+
+**Extreme numeric readings (QA-22)** are recorded the same way: `temp 90 °F` and
+`SBP 80 mmHg` score `UNDETERMINED` in the engine, because no rule escalates on a
+single extreme number. Intake now adds a neutral *input-sanity* warning (see
+section 7) which is not a tier and does not claim to be one. Whether a
+hypothermic temperature or a systolic of 80 should raise the tier is a clinical
+decision, and it needs a source.
+
+**The intake screen's own gaps** are handled outside the rules: an unmatched
+phrasing gets the explicit "no specific symptom keywords were recognised" notice,
+the patient's own words stay verbatim on the card, and absence phrases
+(`"not breathing"`, `"no pulse"`, …) are quoted rather than silently dropped.

@@ -208,7 +208,7 @@ pick_python() {
             return
         fi
     done
-    die "no python3 on PATH — install Python 3.9+ or set PYTHON=/path/to/python"
+    die "no python3 on PATH — install Python 3.11+ or set PYTHON=/path/to/python"
 }
 
 PY="$(pick_python)"
@@ -217,8 +217,10 @@ PY_VERSION="$("$PY" -c 'import platform; print(platform.python_version())' 2>/de
 launcher_log debug "python selection: ${PYTHON:+PYTHON=$PYTHON; }${PYTHON:-.venv then PATH lookup}"
 launcher_log debug "working directory: $PWD"
 launcher_log info "python: $PY (version $PY_VERSION)"
-"$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null \
-    || die "$PY is older than 3.9 (the app uses dict | dict and removesuffix)"
+# 3.11 is a hard floor, not a preference: streamlit>=1.66 dropped 3.10, and the
+# launcher installs streamlit from requirements.txt.
+"$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null \
+    || die "$PY is older than 3.11 (streamlit>=1.69 requires Python 3.11 or newer)"
 
 have_streamlit() {
     "$PY" -c 'import streamlit' >/dev/null 2>&1

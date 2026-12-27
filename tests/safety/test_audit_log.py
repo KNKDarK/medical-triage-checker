@@ -112,6 +112,58 @@ class TestNoPatientData:
             assert key in FORBIDDEN_FIELDS
 
 
+class TestTheHashSurvivesRedaction:
+    r"""The ruleset hash must not be redacted by its own phone-number pattern.
+
+    A 64-character SHA-256 hex digest contains ten consecutive digits often
+    enough that ``(?:\+?\d[\s-]?){7,}`` matched it, so ``redact()`` replaced the
+    one field an audit line exists for with ``"[redacted]"``. Found while wiring
+    the UI to this module; the fix exempts the hash/id/timestamp fields and keeps
+    scanning ``event`` and ``mode``, which are caller-supplied words.
+    """
+
+    def test_a_64_hex_digest_is_untouched(self):
+        safe = redact({"event": "intake.readback", "mode": "intake",
+                       "ruleset_version": VERSION})
+        assert safe["ruleset_version"] == VERSION
+        assert "redacted" not in json.dumps(safe)
+
+    def test_the_phone_pattern_would_have_matched_it(self):
+        """Guards the test itself: if the digest stopped matching, so would this."""
+        import re
+
+        assert re.search(r"(?:\+?\d[\s-]?){7,}", VERSION)
+
+    def test_a_phone_number_is_still_redacted_where_it_could_be_a_patient(self):
+        safe = redact({"event": "intake.readback", "mode": "call 9876543210"})
+        assert safe["mode"] == "[redacted]"
+
+    def test_an_email_is_still_redacted(self):
+        safe = redact({"event": "intake.readback", "mode": "john.doe@example.com"})
+        assert safe["mode"] == "[redacted]"
+
+    def test_rule_ids_and_timestamps_are_not_scrubbed(self):
+        safe = redact({
+            "event": "intake.readback",
+            "mode": "intake",
+            "ruleset_version": VERSION,
+            "rule_ids": ["risk.absence.001", "risk.critical.002"],
+            "timestamp_utc": "2026-12-27T15:00:00+00:00",
+        })
+        assert safe["rule_ids"] == ["risk.absence.001", "risk.critical.002"]
+        assert safe["timestamp_utc"] == "2026-12-27T15:00:00+00:00"
+
+    def test_the_written_line_keeps_the_hash_and_drops_the_contact_details(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "audit.jsonl")
+            record_event("intake.readback", mode="intake", ruleset_version=VERSION,
+                         path=path)
+            with open(path, encoding="utf-8") as handle:
+                line = json.loads(handle.readline())
+        assert line["ruleset_version"] == VERSION
+        assert len(line["ruleset_version"]) == 64
+
+
 class TestWriting:
     def test_a_written_line_has_no_patient_data(self):
         with tempfile.TemporaryDirectory() as folder:

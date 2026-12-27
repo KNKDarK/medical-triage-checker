@@ -165,3 +165,43 @@ class TestContracts:
         observation = _resources(bundle, "Observation")[0]
         assert observation["code"]["text"] == VITAL_OBSERVATIONS[key][0]
         assert observation["valueQuantity"]["unit"] == VITAL_OBSERVATIONS[key][1]
+
+
+class TestAgeInTheDraftBundle:
+    """QA-19: the card prints "WHO: 44 years old", so the bundle carries the age.
+
+    Plain, text-coded, no birth date and no custom extension URL: inventing a
+    LOINC code or an extension for a field this draft cannot code properly is the
+    same mistake as inventing a rule source.
+    """
+
+    def _observations(self, bundle):
+        return [entry["resource"] for entry in bundle["entry"]
+                if entry["resource"]["resourceType"] == "Observation"]
+
+    def test_age_is_present_when_the_card_prints_it(self):
+        bundle = build_consult_record({"age": 44, "symptoms_found": ["chest pain"]},
+                                      {"spo2": 93})
+        ages = [obs for obs in self._observations(bundle) if obs["code"]["text"] == "Age"]
+        assert len(ages) == 1
+        assert ages[0]["valueQuantity"] == {"value": 44, "unit": "years"}
+        assert ages[0]["meta"]["tag"][0]["code"] == "draft"
+        assert ages[0]["status"] == "preliminary"
+
+    def test_age_is_absent_when_it_was_not_given(self):
+        bundle = build_consult_record({"symptoms_found": ["chest pain"]}, {})
+        assert not [obs for obs in self._observations(bundle)
+                    if obs["code"]["text"] == "Age"]
+
+    def test_the_bundle_gains_no_identifiers_or_birth_date(self):
+        bundle = build_consult_record({"age": 44, "symptoms_found": ["chest pain"]}, {})
+        patient = [entry["resource"] for entry in bundle["entry"]
+                   if entry["resource"]["resourceType"] == "Patient"][0]
+        assert "birthDate" not in patient
+        assert "identifier" not in patient
+        assert "extension" not in patient
+
+    def test_the_age_reading_is_not_mistaken_for_a_vital(self):
+        bundle = build_consult_record({"age": 44}, {})
+        labels = [obs["code"]["text"] for obs in self._observations(bundle)]
+        assert labels == ["Age"]

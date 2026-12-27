@@ -27,6 +27,7 @@ __all__ = [
     "FORBIDDEN_FIELDS",
     "ForbiddenFieldError",
     "build_record",
+    "PHI_EXEMPT_FIELDS",
     "redact",
     "write_record",
     "record_event",
@@ -63,6 +64,13 @@ FORBIDDEN_FIELDS = frozenset({
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _PHONE = re.compile(r"(?:\+?\d[\s-]?){7,}")
+
+#: Fields whose value is a hash, an id list or a timestamp - never PHI - so the
+#: contact-detail regexes must not rewrite them. A 64-hex digest contains ten
+#: consecutive digits often enough that the phone pattern used to "redact" the
+#: ruleset version itself, which is the one field an audit line exists for.
+#: ``event`` and ``mode`` are caller-supplied words and stay scanned.
+PHI_EXEMPT_FIELDS = frozenset({"ruleset_version", "rule_ids", "timestamp_utc"})
 
 
 class ForbiddenFieldError(ValueError):
@@ -157,7 +165,8 @@ def redact(payload: Mapping[str, Any]) -> Dict[str, Any]:
         if _normalise_key(key) not in AUDIT_FIELDS or _is_forbidden(key):
             continue
         if isinstance(value, str):
-            if _EMAIL.search(value) or _PHONE.search(value):
+            if (_normalise_key(key) not in PHI_EXEMPT_FIELDS
+                    and (_EMAIL.search(value) or _PHONE.search(value))):
                 safe[key] = "[redacted]"
                 continue
             safe[key] = value

@@ -273,11 +273,22 @@ if _APP_MODE in (APP_MODE_INTAKE, APP_MODE_SHADOW):
     render_intake()
     st.stop()
 
+# Leaving intake (the mode comes from the environment, so it can change without a
+# double-click on the running script): nothing from that screen may survive into
+# the prototype, or the next person to open intake finds it pre-filled.
+if any(key.startswith("intake") for key in st.session_state):
+    from medtriage.ui.intake_ui import reset_intake_state
+
+    reset_intake_state()
+
 
 def clear_session():
     for k in ["authenticated", "username", "user_email", "auth_page", "is_guest", "guest_uses", "reports"]:
         if k in st.session_state:
             del st.session_state[k]
+    # Intake state is patient data. Logout and "Exit Guest" exist so the next
+    # person does not see this one's symptoms, so it goes too.
+    reset_intake_state()
 
 
 remaining = max(0, GUEST_LIMIT - st.session_state.guest_uses) if st.session_state.is_guest else None
@@ -308,7 +319,10 @@ if st.session_state.is_guest:
 
 with st.sidebar:
     st.header("👤 Patient Profile")
-    age = st.number_input("Age (years)", 0, 120, 30)
+    # No default: 30 was a prefilled guess that reached the card as "WHO: 30 years
+    # old" for a patient who never typed an age.
+    age = st.number_input("Age (years)", 0, 120, value=None, step=1,
+                          placeholder="Not stated")
     gender = st.selectbox("Gender", ["Select", "Male", "Female", "Other"])
 
     st.subheader("🩺 Vitals")
@@ -326,10 +340,11 @@ with st.sidebar:
                               placeholder="Not measured")
 
     st.subheader("📋 History")
+    # Empty, not ["None"]: "None reported" is a fact only the patient can supply.
     preexisting = st.multiselect("Pre-existing Conditions", [
         "Diabetes", "Hypertension", "Asthma", "Heart Disease", "COPD",
         "Immunocompromised", "Pregnancy", "None"
-    ], default=["None"])
+    ], default=[])
     meds = st.text_input("Current Medications", placeholder="e.g. metformin, lisinopril")
     allergies = st.text_input("Allergies", placeholder="e.g. penicillin, latex")
 
@@ -758,7 +773,8 @@ with tab_report:
 
         with col2:
             st.subheader("📋 Patient History")
-            pre_str = ", ".join(c for c in preexisting if c != "None") if "None" not in preexisting else "None"
+            pre_str = (", ".join(c for c in preexisting if c != "None")
+                       or "None reported")
             st.markdown(f"**Conditions:** {pre_str}")
             st.markdown(f"**Medications:** {meds if meds.strip() else 'None'}")
             st.markdown(f"**Allergies:** {allergies if allergies.strip() else 'None'}")
@@ -839,7 +855,8 @@ with tab_report:
                 now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
                 symptom_str = ", ".join(all_symptoms) if all_symptoms else "None reported"
                 pain_loc_str = ", ".join(pain_loc) if pain_loc else "Not specified"
-                pre_str_full = ", ".join(c for c in preexisting if c != "None") if "None" not in preexisting else "None reported"
+                pre_str_full = (", ".join(c for c in preexisting if c != "None")
+                                or "None reported")
                 med_str = meds if meds.strip() else "None reported"
                 allergy_str = allergies if allergies.strip() else "None reported"
 
@@ -855,7 +872,7 @@ with tab_report:
     ╚══════════════════════════════════════════════╝
 
     PATIENT
-      Age: {age} yr  |  Gender: {gender}
+      Age: {age if age is not None else 'Not stated'} yr  |  Gender: {gender}
       Care tier: {triage_tier}  |  Severity: {severity_score}/100
       Duration: {duration} day(s)
 
