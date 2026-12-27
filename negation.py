@@ -10,16 +10,24 @@ The approach is a lightweight approximation of NegEx:
 * A negation cue ("no", "denies", "without", "negative for", ...) negates any
   match that appears *after* it in the same clause.
 * Clause boundaries are punctuation (``,`` ``;`` ``:`` ``.`` ``!`` ``?`` and
-  newline) and adversative conjunctions ("but", "however", "although", ...).
+  newline), a space-delimited hyphen / en dash / em dash ("no fever - now
+  confused"), and adversative conjunctions ("but", "however", "although", ...).
 * A cue only reaches back ``NEGATION_WINDOW`` characters.
 * Pseudo-negation ("not sure", "maybe", "rule out", "r/o") does *not* count
   as negation, because those phrasings usually describe a real concern.
 * Contractions such as "can't" / "cannot" are deliberately **not** cues:
   "I can't breathe" is a red flag, not a denial.
 
-Known limitation: a denial that lists several symptoms with commas
-("no nausea, vomiting or diarrhea") only negates the first item. That errs
-towards reporting the symptom, which routes the patient *up* a tier, never down.
+Known limitations, all of which err towards reporting the symptom:
+
+* A denial that lists several symptoms with commas ("no nausea, vomiting or
+  diarrhea") only negates the first item.
+* A bare "not" negates any later symptom in the same clause, including when it
+  belongs to a verb rather than a finding: "I could not sleep because of chest
+  pain" denies the chest pain. Telling the two apart needs part-of-speech
+  knowledge, and the obvious fix (treating "because"/"since" as clause breaks)
+  would re-assert real denials such as "no fever because I took paracetamol".
+  Tracked as an xfail in ``test_negation.py`` and recorded in DIVERGENCES.md.
 
 Dependency-free (standard library only).
 """
@@ -31,8 +39,14 @@ from typing import Match, Optional, Pattern, Union
 NEGATION_WINDOW = 60
 
 # Characters/phrases that end a negation scope.
+#
+# Dashes are in the list because typed narratives use them as sentence breaks
+# ("no fever - now he is confused"). Without them the earlier denial swallowed the
+# later complaint and the tier went *down*; a space-delimited hyphen, en dash or em
+# dash is never a word character, so this can only ever narrow a denial's reach.
 _CLAUSE_BOUNDARY = re.compile(
     r"[,;:.!?\n]"
+    r"|(?<=\s)[-\u2013\u2014](?=\s)"
     r"|\b(?:but|however|although|though|except|apart\s+from|other\s+than"
     r"|besides|yet|instead)\b",
     re.IGNORECASE,

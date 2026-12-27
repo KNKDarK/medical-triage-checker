@@ -5,6 +5,9 @@ __pycache__/
 venv/
 .venv/
 .cache/
+
+# mutmut working copies (mutated sources + caches); never commit them.
+mutants/
 .aider*
 
 # Local databases contain real account data (emails, password hashes).

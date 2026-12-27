@@ -15,9 +15,55 @@ dev = [
     "PyYAML>=6.0",
 ]
 
+[tool.mutmut]
+# Targeted mutation testing of the negation scoper, run by hand:
+#
+#     mutmut run && mutmut results
+#
+# It is deliberately *not* a CI gate, and mutmut is deliberately absent from
+# requirements-dev.txt (which is what CI installs): a full run costs real time and
+# the module is small, stable and testable in isolation, so this is a check to run
+# when negation.py or the tests that pin it change, not on every push.
+#
+#     pip install "mutmut>=3.9"   # local/manual only
+#
+# Only negation.py is mutated; every other module it depends on is copied into
+# mutants/ unchanged so the selected tests can import the real thing.
+source_paths = ["negation.py"]
+also_copy = [
+    "assessment.py",
+    "cases.yaml",
+    "checklist.py",
+    "clinical_risk_assessment.py",
+    "clinical_triage_router.py",
+    "handoff.py",
+    "medical_entity_extractor.py",
+    "medtriage.py",
+    "precautions.py",
+    "rules.py",
+    # test_safety_audit.py drives the real app through streamlit's AppTest, so the
+    # script has to exist inside mutants/ (copied, never mutated).
+    "streamlit_app.py",
+    "text_normalisation.py",
+    "understanding.py",
+]
+# The tests that actually pin negation behaviour: the unit tests for the scoper
+# plus the extraction/risk safety suites that depend on it.
+pytest_add_cli_args_test_selection = [
+    "test_negation.py",
+    "test_safety_regressions.py",
+    "test_safety_audit.py",
+    "test_medical_entity_extractor.py",
+    "test_clinical_risk_assessment.py",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["."]
 python_files = ["test_*.py"]
+# mutants/ is mutmut's throwaway copy of the tree, tests included. Collecting it
+# would duplicate every module name (and lint it, and commit it, if nothing
+# stopped us).
+norecursedirs = ["mutants", ".*", "build", "dist", "venv", "__pycache__", "node_modules"]
 
 [tool.ruff]
 # Keep the lint gate narrow and honest: these are real defects (undefined names,
@@ -27,6 +73,7 @@ target-version = "py39"
 line-length = 100
 src = ["."]
 extend-exclude = [
+    "mutants",
     "__pycache__",
     ".hypothesis",
     ".pytest_cache",

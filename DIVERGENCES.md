@@ -183,3 +183,83 @@ decision would change behaviour, most consequential first:
 6. **All 72 rules** carry `source: null`, `reviewer: null`, `verified: false`. None
    may be described as evidence-based until a named reviewer fills those in from
    real citations.
+
+## 6. Negation scoping: mutation-testing findings
+
+`negation.py` is the module where a wrong answer changes a denial into a symptom
+(or the reverse), so it gets targeted mutation testing (`mutmut run`, configured
+in `pyproject.toml`). It is a manual check, not a CI gate.
+
+What the run actually covers: mutmut 3.10 produces **48 mutants, all inside the
+three functions** (`_scope_window`, `is_negated`, `search_unnegated`). The module
+level regex vocabularies - which cues exist, which characters end a clause, the
+window size - are **not** mutated, so mutation score says nothing about them.
+That is why `test_negation.py` pins each cue, each boundary and the window
+arithmetic directly with parametrized cases and two Hypothesis properties.
+
+Results: 41/48 killed before `test_negation.py` existed, 47/48 after. What the
+seven survivors turned out to be:
+
+| Survivor | Classification | Outcome |
+| --- | --- | --- |
+| `is_negated` early return `False` -> `True` for empty text | Real test gap | Empty text must not be "denied": test added. |
+| `is_negated` postfix window `end + 25` -> `end + 26` | **Equivalent** | See below; no test added. |
+| `search_unnegated` default `flags=0` -> `1` | Real test gap | Default is plain `re` (case-sensitive) semantics: test added. |
+| `search_unnegated` string-pattern branch forced on (`... or True`) | Real test gap | Passing `flags` with an already-compiled pattern must be a no-op, not a `ValueError`: test added. |
+| `search_unnegated` drops `flags` when compiling | Real test gap | Same test kills both; plus an explicit flag-honoured test. |
+| `search_unnegated` passes `end=None` to `is_negated` (x2) | Real test gap | Postfix denials ("chest pain is absent") through `search_unnegated` were untested: tests added. |
+
+The one equivalent mutant, in detail: the postfix denial window is `end + 25`.
+The denial match needs at most `\s*` + `(is|was|are|were) ` + `absent` - the
+longest realistic tail, `"   are   absent"`, is 15 characters, and the shortest
+("absent") is 6. Reaching 26 characters therefore needs at least 19 characters of
+pure whitespace padding, i.e. input no person writes. No test was added and no
+pragma was used; the constant stays at 25.
+
+### Finding A (fixed): a dash did not end a denial's scope
+
+`_CLAUSE_BOUNDARY` listed punctuation and adversative conjunctions but not
+dashes, and typed narratives use dashes as sentence breaks constantly. The
+result was a **de-escalation**:
+
+```
+"no fever - now he is confused"   before: UNDETERMINED, no flags
+                                  after:  URGENT, "Confusion/altered consciousness"
+```
+
+A space-delimited `-`, `–` (en dash) or `—` (em dash) now ends the scope. The rule
+requires whitespace on both sides, so "follow-up" and "short-of-breath" stay
+whole words, and it can only ever *narrow* a denial's reach - the safe direction.
+Covered by `test_negation.py::test_boundary_ends_the_negation_scope`, the
+`test_dash_separated_emergency_is_not_swallowed_by_an_earlier_denial` integration
+test and a Hypothesis property. This is the only production change the exercise
+made.
+
+### Finding B (open, needs a decision): bare "not" denies the rest of the clause
+
+```
+"I could not sleep because of chest pain"   -> chest pain NEGATED, EMERGENCY -> UNDETERMINED
+"he did not rest and has chest pain"        -> chest pain NEGATED
+```
+
+The cue list contains a bare "not", so it also matches when the "not" belongs to
+a *verb* ("could not sleep") rather than to a finding ("no chest pain"). This is
+a de-escalation, so it matters more than Finding A. It is **not** patched here:
+
+* Telling "not <verb>" from "not <finding>" needs part-of-speech knowledge; a
+  regex cannot do it without guessing.
+* The cheap fix - treating causal connectors ("because", "since", "due to") as
+  clause breaks - would flip real denials into symptoms ("no fever because I
+  took paracetamol" would assert fever). That trades a rare de-escalation for a
+  common false escalation, which is a clinical-content decision, not a cleanup.
+* The existing contract already says the module errs towards *reporting* the
+  symptom; the "can't"/"cannot" exclusion covers the phrasing that matters most
+  for breathing, and the absent-normal-function table is matched with negation
+  disabled entirely, so "not breathing" still escalates.
+
+It is pinned as a strict `xfail` in `test_negation.py`, so fixing it fails the
+suite until the marker and this section are removed. Recommended fix: a reviewed
+list of ability/cognition verbs ("could not sleep", "not able to walk") whose
+clause is treated as asserted, or a proper ConText-style negation with a
+finding-level cue scope.
+
