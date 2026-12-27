@@ -21,9 +21,10 @@ never from a guess.
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
-from rules import Rule, all_rules, ruleset_version  # noqa: E402
+from medtriage.engine.rules import Rule, all_rules, ruleset_version  # noqa: E402
 
 
 def collect_errors(rules):

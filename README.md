@@ -1,134 +1,122 @@
-medical-triage-checker
+# medical-triage-checker
 
-
+A rule-based symptom triage and clinician-handoff helper. It reads a narrative (or
+a checklist) and produces either a conservative tier with the reasons behind it, or
+— in intake mode — a structured record you can hand to a clinician.
 
 ## Safety documentation
 
-This is **not a medical device** and none of its ~70 triage rules has been
-reviewed by a clinician (`python3 scripts/lint_rules.py` prints the count of
-unverified rules). Before relying on it for anything real, read
-[DIVERGENCES.md](DIVERGENCES.md) - known gaps, behaviour changes, and what is
-deliberately deferred.
+This is **not a medical device**, and **none** of its 72 triage rules has been
+reviewed by a clinician: `python3 scripts/lint_rules.py` prints the count of
+unverified rules and refuses a rule marked `verified: true` without a source and a
+reviewer. Before relying on it for anything real, read
+[docs/DIVERGENCES.md](docs/DIVERGENCES.md) — known gaps, behaviour changes, and what
+is deliberately deferred. The review workflow lives in
+[review_packet/REVIEWER_GUIDE.md](review_packet/REVIEWER_GUIDE.md).
 
 ## Run it
 
+Linux / macOS:
+
 ```bash
-./start.sh                  # intake mode, on this machine only (port 8501)
-./start.sh --mode prototype # the triage surface: shows an unverified tier
-./start.sh --mode shadow    # intake, with a shadow-mode banner
-./start.sh --preview        # bind 0.0.0.0 + CORS/XSRF off, for a proxy or LAN
-./start.sh --dry-run        # print the exact command, start nothing
+./start.sh                          # intake mode, this machine only (port 8501)
+./start.sh --mode prototype         # the triage surface: shows an unverified tier
+./start.sh --mode shadow            # intake, with a shadow-mode banner
+./start.sh --preview                # bind 0.0.0.0 + CORS/XSRF off, for a proxy/LAN
+./start.sh --log-level debug        # verbose logs, launcher and Streamlit
+./start.sh --log-file               # also write logs/medtriage-<timestamp>.log
+./start.sh --dry-run                # print the exact command, start nothing
 ```
+
+Windows (PowerShell), same defaults and the same refusals:
+
+```powershell
+.\start.ps1                         # intake mode, this machine only (port 8501)
+.\start.ps1 -Mode prototype         # the triage surface: shows an unverified tier
+.\start.ps1 -Mode shadow            # intake, with a shadow-mode banner
+.\start.ps1 -Preview                # bind 0.0.0.0 + CORS/XSRF off, for a proxy/LAN
+.\start.ps1 -LogLevel debug         # verbose logs, launcher and Streamlit
+.\start.ps1 -LogFile                # also write .\logs\medtriage-<timestamp>.log
+.\start.ps1 -DryRun                 # print the exact command, start nothing
+```
+
+Both launchers run Streamlit **in the foreground**: its output is the live log,
+`Ctrl+C` stops it cleanly, and the exit code is Streamlit's. Every launcher step is
+printed as `[YYYY-MM-DD HH:MM:SS] [INFO] …` — interpreter, virtualenv decision,
+`APP_MODE`, bind host, chosen port, the exact command, and the final exit status.
+`PYTHONUNBUFFERED=1` is set so those lines interleave with Streamlit's instead of
+arriving at the end.
+
+`--log-file` / `-LogFile` tees everything to a file as well. **Treat that file as
+sensitive**: it records whatever the server prints, so do not type patient
+narratives, names, emails or phone numbers into the app while it is on. `logs/` is
+gitignored, and both launchers tell Streamlit to leave it out of its file watcher
+(`--server.folderWatchBlacklist=logs`) — without that, writing a log line would
+trigger a reload, and a reload would write more log lines.
+
+### The defaults, and why
 
 `intake` is the default because it is the only mode that makes no claim about
 urgency: it records what you describe and hands it to a clinician. The prototype
-tier is an explicit opt-in, and the script says on screen that all 72 rules are
+tier is an explicit opt-in, and the launcher says on screen that all 72 rules are
 drafts.
 
 **Reachability is opt-in too.** By default the server binds `127.0.0.1` and
-Streamlit's CORS and XSRF protection stay on, so running `./start.sh` on shared
-Wi-Fi does not serve the app to everyone on it. `--preview` (alias `--lan`) binds
-`0.0.0.0` and turns those checks off, which is what a preview proxy needs — use it
-only behind a proxy or on a network you trust, never on an open one.
+Streamlit's CORS and XSRF protection stay on, so `./start.sh` on shared Wi-Fi does
+not serve the app to everyone on it. `--preview` (`-Preview`, alias `--lan` /
+`-Lan`) binds `0.0.0.0` and turns those checks off, which is what a preview proxy
+needs — use it only behind a proxy or on a network you trust.
 
-The script picks a Python 3.9+ interpreter, installs `requirements.txt` into
-`.venv/` the first time, and skips a port that is already in use. If Python cannot
-create a virtualenv it **stops** and tells you to install `python3-venv`; it never
-installs into system Python. `--help` lists the options; `APP_MODE` and `PORT`
-work as environment variables too. If Streamlit is already importable nothing is
-installed, so a second run is immediate.
+The launchers pick a Python 3.9+ interpreter, install `requirements.txt` into
+`.venv/` the first time, and skip a port that is already in use (up to 20 ahead).
+If Python cannot create a virtualenv they **stop** and say what to install
+(`python3-venv` on Debian/Ubuntu; the python.org installer's `venv` on Windows);
+they never install into system Python. If Streamlit is already importable nothing
+is installed, so a second run is immediate. `APP_MODE` and `PORT` work as
+environment variables too.
 
-Any other way of running it is `streamlit run streamlit_app.py` with `APP_MODE`
-set to `prototype_triage` (the library default), `intake` or `shadow_triage`. An
-unknown value raises instead of falling back, because the default is the only
-mode that shows a tier.
+Any other way of running it is `streamlit run streamlit_app.py` with `APP_MODE` set
+to `prototype_triage` (the library default), `intake` or `shadow_triage`. An unknown
+value raises instead of falling back, because the default is the only mode that
+shows a tier.
 
-## Getting started
-
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/ee/gitlab-basics/add-file.html#add-a-file-using-the-command-line) or push an existing Git repository with the following command:
+## Layout
 
 ```
-cd existing_repo
-git remote add origin https://code.swecha.org/vamsi7/serenewalk.git
-git branch -M main
-git push -uf origin main
+streamlit_app.py         thin launcher: delegates to medtriage.ui.streamlit_app
+start.sh / start.ps1     foreground launchers with live, timestamped logs
+src/medtriage/
+  config.py              APP_MODE seam, emergency notice
+  engine/                text_normalisation, negation, rules, extractor, risk,
+                         router, checklist, assessment
+  intake/                understanding, precautions, handoff, fhir_export, audit_log
+  storage/               auth_db (the local account database)
+  ui/                    intake_ui, streamlit_app
+tests/
+  cases.yaml             the narrative/checklist corpus
+  engine/  safety/  app/ the suites, grouped by what they protect
+examples/                runnable demos of the engine pieces
+docs/                    DIVERGENCES.md (current) and archive/ (pre-refactor notes)
+scripts/                 lint_rules.py, export_review_packet.py
+review_packet/           the clinician review packet (CSV + guide)
 ```
 
-## Integrate with your tools
+`src/` layout, so the package is importable as `medtriage` without shadowing
+anything else; the root `streamlit_app.py` exists purely so
+`streamlit run streamlit_app.py` and Streamlit Community Cloud keep working
+unchanged.
 
-- [ ] [Set up project integrations](https://code.swecha.org/vamsi7/serenewalk/-/settings/integrations)
+```bash
+python3 -m pytest -q            # the whole suite
+ruff check .                    # lint gate
+python3 scripts/lint_rules.py   # rule ids, provenance, ruleset_version
+pip install -e ".[dev]"         # install the package and its dev extras
+```
 
-## Collaborate with your team
+## Documentation
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/ee/user/project/merge_requests/merge_when_pipeline_succeeds.html)
-
-## Test and Deploy
-
-Use the built-in continuous integration in GitLab.
-
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/index.html)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
-
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+* [docs/DIVERGENCES.md](docs/DIVERGENCES.md) — every known gap, deliberate
+  deferral and behaviour change. This is the honest document; read it first.
+* [review_packet/REVIEWER_GUIDE.md](review_packet/REVIEWER_GUIDE.md) — how a
+  clinician reviews the 72 draft rules in 30–45 minutes.
+* [docs/archive/](docs/archive/) — pre-refactor design notes, unmaintained.

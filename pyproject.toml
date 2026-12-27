@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "medical-triage-checker"
 version = "0.3.0"
@@ -15,6 +19,14 @@ dev = [
     "PyYAML>=6.0",
 ]
 
+[tool.setuptools]
+# src layout: only src/medtriage is shipped. tests/, examples/ and scripts/ are
+# development-only and are not part of the installed package.
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
 [tool.mutmut]
 # Targeted mutation testing of the negation scoper, run by hand:
 #
@@ -28,44 +40,57 @@ dev = [
 #     pip install "mutmut>=3.9"   # local/manual only
 #
 # Only negation.py is mutated; every other module it depends on is copied into
-# mutants/ unchanged so the selected tests can import the real thing.
-source_paths = ["negation.py"]
+# mutants/ unchanged so the selected tests can import the real thing. Paths are
+# relative to the repository root, which is where mutmut runs.
+source_paths = ["src/medtriage/engine/negation.py"]
 also_copy = [
-    "assessment.py",
-    "cases.yaml",
-    "checklist.py",
-    "clinical_risk_assessment.py",
-    "clinical_triage_router.py",
-    "handoff.py",
-    "medical_entity_extractor.py",
-    "medtriage.py",
-    "precautions.py",
-    "rules.py",
-    # test_safety_audit.py drives the real app through streamlit's AppTest, so the
-    # script has to exist inside mutants/ (copied, never mutated).
+    "src/medtriage/__init__.py",
+    "src/medtriage/config.py",
+    "src/medtriage/engine/__init__.py",
+    "src/medtriage/engine/assessment.py",
+    "src/medtriage/engine/checklist.py",
+    "src/medtriage/engine/extractor.py",
+    "src/medtriage/engine/risk.py",
+    "src/medtriage/engine/router.py",
+    "src/medtriage/engine/rules.py",
+    "src/medtriage/engine/text_normalisation.py",
+    "src/medtriage/intake/__init__.py",
+    "src/medtriage/intake/handoff.py",
+    "src/medtriage/intake/precautions.py",
+    "src/medtriage/intake/understanding.py",
+    "src/medtriage/storage/__init__.py",
+    "src/medtriage/storage/auth_db.py",
+    "src/medtriage/ui/__init__.py",
+    "src/medtriage/ui/intake_ui.py",
+    "src/medtriage/ui/streamlit_app.py",
+    # The thin root launcher, so the app can still be driven by its real entry
+    # point from inside mutants/.
     "streamlit_app.py",
-    "text_normalisation.py",
-    "understanding.py",
+    "tests/__init__.py",
+    "tests/cases.yaml",
 ]
 # The tests that actually pin negation behaviour: the unit tests for the scoper
 # plus the extraction/risk safety suites that depend on it.
 pytest_add_cli_args_test_selection = [
-    "test_negation.py",
-    "test_context.py",
-    "test_free_text_vitals.py",
-    "test_safety_regressions.py",
-    "test_safety_audit.py",
-    "test_medical_entity_extractor.py",
-    "test_clinical_risk_assessment.py",
+    "tests/engine/test_negation.py",
+    "tests/engine/test_context.py",
+    "tests/engine/test_free_text_vitals.py",
+    "tests/safety/test_safety_regressions.py",
+    "tests/safety/test_safety_audit.py",
+    "tests/engine/test_medical_entity_extractor.py",
+    "tests/engine/test_clinical_risk_assessment.py",
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["."]
+testpaths = ["tests"]
 python_files = ["test_*.py"]
+# src layout: the tests import medtriage.* without needing an install, and the
+# thin root streamlit_app.py is found by path, not by import.
+pythonpath = ["src"]
 # mutants/ is mutmut's throwaway copy of the tree, tests included. Collecting it
 # would duplicate every module name (and lint it, and commit it, if nothing
 # stopped us).
-norecursedirs = ["mutants", ".*", "build", "dist", "venv", "__pycache__", "node_modules"]
+norecursedirs = ["mutants", ".*", "build", "dist", "venv", ".venv", "__pycache__", "node_modules"]
 
 [tool.ruff]
 # Keep the lint gate narrow and honest: these are real defects (undefined names,
@@ -73,7 +98,7 @@ norecursedirs = ["mutants", ".*", "build", "dist", "venv", "__pycache__", "node_
 # would need a cleanup commit of its own rather than silently failing CI.
 target-version = "py39"
 line-length = 100
-src = ["."]
+src = ["src", "tests", "scripts", "examples"]
 extend-exclude = [
     "mutants",
     "__pycache__",
@@ -82,6 +107,8 @@ extend-exclude = [
     ".ruff_cache",
     "venv",
     ".venv",
+    "build",
+    "dist",
 ]
 
 [tool.ruff.lint]
