@@ -273,11 +273,22 @@ if _APP_MODE in (APP_MODE_INTAKE, APP_MODE_SHADOW):
     render_intake()
     st.stop()
 
+# Leaving intake (the mode comes from the environment, so it can change without a
+# double-click on the running script): nothing from that screen may survive into
+# the prototype, or the next person to open intake finds it pre-filled.
+if any(key.startswith("intake") for key in st.session_state):
+    from medtriage.ui.intake_ui import reset_intake_state
+
+    reset_intake_state()
+
 
 def clear_session():
     for k in ["authenticated", "username", "user_email", "auth_page", "is_guest", "guest_uses", "reports"]:
         if k in st.session_state:
             del st.session_state[k]
+    # Intake state is patient data. Logout and "Exit Guest" exist so the next
+    # person does not see this one's symptoms, so it goes too.
+    reset_intake_state()
 
 
 remaining = max(0, GUEST_LIMIT - st.session_state.guest_uses) if st.session_state.is_guest else None
