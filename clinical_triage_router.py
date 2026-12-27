@@ -26,6 +26,7 @@ from negation import search_unnegated
 from medical_entity_extractor import validate_extracted_entities
 from clinical_risk_assessment import validate_risk_assessment
 from rules import Rule, _criteria_rules
+from text_normalisation import normalise
 
 
 # Total order over care tiers, used to resolve competing matches with max().
@@ -412,6 +413,13 @@ class ClinicalTriageRouter:
 
         self._exclusion_vetoed = False
 
+        # Searchable text is needed by every step below, including the red-flag
+        # fallback (a non-critical flag must not cap the tier below what the
+        # EMERGENCY rules say).
+        searchable_text = self._prepare_searchable_text(
+            extracted_entities, risk_assessment, additional_vitals
+        )
+
         # Step 1: Check for RED FLAGS from risk assessment (strongest signal)
         if risk_assessment.get('red_flags_present') and len(risk_assessment['red_flags_present']) > 0:
             red_flags = risk_assessment['red_flags_present']
@@ -424,7 +432,14 @@ class ClinicalTriageRouter:
                 'pulse', 'heartbeat', 'not responding', 'not breathing', 'arrest',
                 'will not stop',
             ]
+            # A flag raised by a *measured* vital sign is an emergency whatever
+            # the narrative says, so it does not rely on the keyword list below.
+            vital_flags = set(risk_assessment.get('vital_red_flags') or ())
             for flag in red_flags:
+                if flag in vital_flags:
+                    return self._create_decision_from_red_flag(
+                        'EMERGENCY', flag, extracted_entities, risk_assessment
+                    )
                 flag_lower = flag.lower()
                 for emerg_keyword in emergency_keywords:
                     if emerg_keyword in flag_lower:
@@ -433,14 +448,23 @@ class ClinicalTriageRouter:
                             'EMERGENCY', flag, extracted_entities, risk_assessment
                         )
             
+            # A flag below EMERGENCY tier must not *cap* the tier: if the same
+            # text matches an EMERGENCY rule ("head injury with confusion" raises
+            # the URGENT "Confusion" flag but is an EMERGENCY bleed/head-injury
+            # criterion), route EMERGENCY.
+            emergency_match = self._check_criteria_match(
+                searchable_text, self.EMERGENCY_CRITERIA
+            )
+            if emergency_match is not None:
+                return self._create_decision(
+                    'EMERGENCY', emergency_match, extracted_entities, risk_assessment
+                )
+
             # If we have red flags but they're not EMERGENCY-level
             # They should go to URGENT at minimum
             return self._create_decision_from_red_flag(
                 'URGENT', red_flags[0], extracted_entities, risk_assessment
             )
-        
-        # Step 2: Prepare searchable text for pattern matching
-        searchable_text = self._prepare_searchable_text(extracted_entities, risk_assessment, additional_vitals)
 
         # Step 3: Collect *every* matching tier, then take the highest-ranked one.
         # Resolving with max(TIER_RANK) means no table ordering or veto can quietly
@@ -508,7 +532,9 @@ class ClinicalTriageRouter:
         # Fields are separated by a clause boundary: otherwise a denial in the
         # chief complaint ("no fever") would negate symptoms extracted from a
         # later sentence ("I have a bad cough").
-        return ' . '.join(text_parts).lower()
+        # Same canonical form as the extractor and the risk engine, so a
+        # pattern cannot match in one engine and miss in another.
+        return normalise(' . '.join(text_parts))
 
     def _check_criteria_match(self, searchable_text: str,
                               criteria_dict: Dict[str, Rule]) -> Optional[Rule]:

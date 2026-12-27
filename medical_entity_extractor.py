@@ -21,6 +21,7 @@ from typing import Dict, List, Optional, Any, Tuple
 from dataclasses import dataclass, asdict
 
 from negation import is_negated
+from text_normalisation import normalise, tidy
 
 
 @dataclass
@@ -33,6 +34,11 @@ class MedicalEntity:
     timeline_onset: str = ""
     aggravating_or_alleviating_factors: List[str] = None
     negated_symptoms: List[str] = None
+    #: Pre-existing conditions (diabetes, pregnancy, ...). The free-text
+    #: extractor does not recognise these yet, so it always returns an empty
+    #: list; the checklist front door fills them in. Recorded, never used as a
+    #: symptom.
+    risk_factors: List[str] = None
 
     def __post_init__(self):
         if self.symptoms_found is None:
@@ -41,6 +47,8 @@ class MedicalEntity:
             self.aggravating_or_alleviating_factors = []
         if self.negated_symptoms is None:
             self.negated_symptoms = []
+        if self.risk_factors is None:
+            self.risk_factors = []
 
     def to_json(self) -> str:
         """Convert to JSON string."""
@@ -187,7 +195,7 @@ class MedicalEntityExtractor:
         Returns:
             MedicalEntity object with extracted information
         """
-        narrative_lower = narrative.lower()
+        narrative_lower = normalise(narrative)
         
         entity = MedicalEntity()
         
@@ -198,7 +206,9 @@ class MedicalEntityExtractor:
         entity.sex = self._extract_sex(narrative_lower)
         
         # Extract chief complaint (first sentence or opening clause)
-        entity.chief_complaint = self._extract_chief_complaint(narrative)
+        # Show the complaint back with its own casing, but with typographic
+        # quotes/whitespace tidied so it does not look corrupted.
+        entity.chief_complaint = self._extract_chief_complaint(tidy(narrative))
         
         # Extract symptoms (asserted vs explicitly denied)
         entity.symptoms_found, entity.negated_symptoms = self._split_symptoms(narrative_lower)
@@ -365,6 +375,7 @@ ENTITY_LIST_FIELDS = (
     "symptoms_found",
     "aggravating_or_alleviating_factors",
     "negated_symptoms",
+    "risk_factors",
 )
 
 ENTITY_TEXT_FIELDS = ("chief_complaint", "timeline_onset")

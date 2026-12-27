@@ -12,12 +12,13 @@ Always defer to qualified healthcare professionals for actual clinical decisions
 """
 
 import json
-from typing import Dict, List, Optional, Any, Sequence
+from typing import Dict, List, Optional, Any
 from dataclasses import dataclass, asdict, field
 
 from medical_entity_extractor import validate_extracted_entities
 from negation import search_unnegated
-from rules import _flag_rules
+from rules import Rule, _flag_rules
+from text_normalisation import normalise
 
 
 @dataclass
@@ -26,6 +27,11 @@ class ClinicalRiskAssessment:
     red_flags_present: List[str] = field(default_factory=list)
     critical_missing_data_points: List[str] = field(default_factory=list)
     worst_case_scenarios_to_exclude: List[str] = field(default_factory=list)
+    #: Flags raised by a *measured* vital sign rather than by text (e.g.
+    #: "Critical oxygen level (88%)"). The triage router escalates these
+    #: unconditionally: a measured vital outside the critical range is an
+    #: emergency whatever the narrative says.
+    vital_red_flags: List[str] = field(default_factory=list)
 
     def to_json(self) -> str:
         """Convert to JSON string."""
@@ -38,6 +44,33 @@ class ClinicalRiskAssessment:
 
 class ClinicalRiskAssessmentEngine:
     """Assesses clinical risk from extracted medical entities."""
+
+    # MEASURED VITALS outside the adult critical thresholds the retired
+    # checklist scorer used. These are numeric, not text, rules: each is
+    # registered here so it carries an id, a tier and a description like every
+    # other rule, and shows up in the ruleset hash. They are NOT new clinical
+    # thresholds - they are the ones the UI has always applied, moved into the
+    # shared engine so both front doors get them.
+    #
+    # Adult ranges only: paediatric thresholds are a known gap (see DIVERGENCES.md).
+    VITAL_RED_FLAGS = {
+        "risk.vital.temperature_high": Rule(
+            id="risk.vital.temperature_high", tier="EMERGENCY", patterns=(),
+            description="Measured temperature >= 103 F",
+        ),
+        "risk.vital.heart_rate_critical": Rule(
+            id="risk.vital.heart_rate_critical", tier="EMERGENCY", patterns=(),
+            description="Measured heart rate > 120 or < 50 bpm",
+        ),
+        "risk.vital.spo2_critical": Rule(
+            id="risk.vital.spo2_critical", tier="EMERGENCY", patterns=(),
+            description="Measured SpO2 < 90%",
+        ),
+        "risk.vital.systolic_critical": Rule(
+            id="risk.vital.systolic_critical", tier="EMERGENCY", patterns=(),
+            description="Measured systolic BP > 180 or < 80 mmHg",
+        ),
+    }
 
     # ABSENT NORMAL FUNCTION - matched *without* negation filtering, because the
     # denial is the finding: "no pulse" is an arrest, not a denied pulse.
@@ -274,7 +307,6 @@ class ClinicalRiskAssessmentEngine:
 
     def __init__(self):
         """Initialize the risk assessment engine."""
-        pass
 
     def assess(self, extracted_entities: Dict[str, Any], 
                additional_vitals: Optional[Dict[str, Any]] = None) -> ClinicalRiskAssessment:
@@ -293,8 +325,11 @@ class ClinicalRiskAssessmentEngine:
         # Combine extracted entities and vitals into searchable text
         searchable_text = self._prepare_searchable_text(extracted_entities, additional_vitals)
         
-        # 1. Detect critical red flags
-        assessment.red_flags_present = self._detect_red_flags(searchable_text)
+        # 1. Detect critical red flags: text rules first, then measured vitals.
+        text_flags = self._detect_red_flags(searchable_text)
+        vital_flags = self._detect_vital_red_flags(additional_vitals)
+        assessment.red_flags_present = text_flags + list(vital_flags)
+        assessment.vital_red_flags = list(vital_flags)
         
         # 2. Identify critical missing data points
         assessment.critical_missing_data_points = self._identify_gaps(
@@ -343,7 +378,8 @@ class ClinicalRiskAssessmentEngine:
         
         # Fields are separated by a clause boundary so a denial in one field
         # ("no fever") cannot negate a finding in another ("bad cough").
-        return ' . '.join(text_parts).lower()
+        # Same canonical form as the extractor and the router.
+        return normalise(' . '.join(text_parts))
 
     def _detect_red_flags(self, searchable_text: str) -> List[str]:
         """Detect critical red flags from text."""
@@ -375,6 +411,41 @@ class ClinicalRiskAssessmentEngine:
                     seen.add(rule.description)
         
         return red_flags
+
+    def _detect_vital_red_flags(self,
+                                additional_vitals: Optional[Dict[str, Any]]) -> List[str]:
+        """
+        Return a flag for every measured vital outside its critical range.
+
+        A vital that was not measured is skipped: absent is not normal.
+        """
+        if not additional_vitals:
+            return []
+
+        flags: List[str] = []
+
+        temperature = additional_vitals.get("temperature")
+        if temperature is not None and temperature >= 103:
+            flags.append(f"Very high fever ({temperature:g} F) - sepsis risk")
+
+        heart_rate = additional_vitals.get("heart_rate")
+        if heart_rate is not None and (heart_rate > 120 or heart_rate < 50):
+            flags.append(f"Critical heart rate ({heart_rate:g} bpm)")
+
+        spo2 = additional_vitals.get("spo2")
+        if spo2 is not None and spo2 < 90:
+            flags.append(f"Critical oxygen level ({spo2:g}%)")
+
+        systolic = additional_vitals.get("blood_pressure")
+        if systolic is not None and str(systolic).strip() != "":
+            try:
+                systolic_value = float(str(systolic).split("/")[0])
+            except (TypeError, ValueError):
+                systolic_value = None
+            if systolic_value is not None and (systolic_value > 180 or systolic_value < 80):
+                flags.append(f"Critical blood pressure ({systolic_value:g} mmHg)")
+
+        return flags
 
     def _identify_gaps(self, extracted_entities: Dict[str, Any],
                        additional_vitals: Optional[Dict[str, Any]],
@@ -590,6 +661,7 @@ RISK_ASSESSMENT_FIELDS = (
     "red_flags_present",
     "critical_missing_data_points",
     "worst_case_scenarios_to_exclude",
+    "vital_red_flags",
 )
 
 
@@ -640,183 +712,6 @@ def validate_risk_assessment(risk_assessment: Optional[Dict[str, Any]],
         normalised[field_name] = cleaned
 
     return normalised
-
-
-def assess_checklist_symptoms(
-    *,
-    age: Optional[int] = None,
-    temperature_f: Optional[float] = None,
-    heart_rate: Optional[float] = None,
-    spo2: Optional[float] = None,
-    systolic_bp: Optional[float] = None,
-    pain_level: int = 0,
-    pain_locations: Optional[Sequence[str]] = None,
-    duration_days: int = 0,
-    preexisting_conditions: Optional[Sequence[str]] = None,
-    emergency_symptoms: Optional[Sequence[str]] = None,
-    general_symptoms: Optional[Sequence[str]] = None,
-    respiratory_symptoms: Optional[Sequence[str]] = None,
-    digestive_symptoms: Optional[Sequence[str]] = None,
-    neuro_symptoms: Optional[Sequence[str]] = None,
-    skin_symptoms: Optional[Sequence[str]] = None,
-) -> Dict[str, Any]:
-    """
-    Score a structured symptom checklist into a triage label and severity score.
-
-    This is the pure, testable core of the Streamlit checklist UI. Vitals are
-    optional: pass ``None`` for anything that was not measured. Unmeasured
-    vitals are reported in ``unmeasured_vitals`` and never scored, so the tool
-    cannot imply that a value was observed when it was not.
-
-    Args:
-        age: Patient age in years.
-        temperature_f: Temperature in Fahrenheit, or None if not measured.
-        heart_rate: Heart rate in bpm, or None if not measured.
-        spo2: Oxygen saturation percent, or None if not measured.
-        systolic_bp: Systolic blood pressure in mmHg, or None if not measured.
-        pain_level: Worst pain 0-10.
-        pain_locations: Selected pain locations.
-        duration_days: Days the symptoms have lasted.
-        preexisting_conditions: Selected conditions ("None" means no conditions).
-        emergency_symptoms: Selected severe/emergency symptoms.
-        general_symptoms: Selected general/systemic symptoms.
-        respiratory_symptoms: Selected respiratory symptoms.
-        digestive_symptoms: Selected digestive symptoms.
-        neuro_symptoms: Selected neurological symptoms.
-        skin_symptoms: Selected skin/wound symptoms.
-
-    Returns:
-        Dict with ``triage_label`` ("NONE" | "HOME CARE" | "NEEDS DOCTOR" |
-        "EMERGENCY"), ``is_emergency``, ``needs_doctor``, ``severity_score``
-        (0-100), ``red_flags``, ``yellow_flags``, ``has_any_symptom`` and
-        ``unmeasured_vitals``.
-    """
-    validate_vitals(temperature_f, heart_rate, spo2, systolic_bp)
-
-    emergency_sym = list(emergency_symptoms or [])
-    general = list(general_symptoms or [])
-    respiratory = list(respiratory_symptoms or [])
-    digestive = list(digestive_symptoms or [])
-    neuro = list(neuro_symptoms or [])
-    skin = list(skin_symptoms or [])
-    pain_locs = list(pain_locations or [])
-    conditions = [c for c in (preexisting_conditions or []) if c and c != "None"]
-
-    all_symptoms = emergency_sym + general + respiratory + digestive + neuro + skin
-    has_any_symptom = bool(all_symptoms or pain_level > 0 or pain_locs)
-
-    red_flags: List[str] = []
-    yellow_flags: List[str] = []
-    is_emergency = False
-    needs_doctor = False
-
-    unmeasured_vitals = [
-        name
-        for name, value in (
-            ("temperature", temperature_f),
-            ("heart rate", heart_rate),
-            ("SpO2", spo2),
-            ("systolic blood pressure", systolic_bp),
-        )
-        if value is None
-    ]
-
-    if has_any_symptom:
-        if temperature_f is not None:
-            if temperature_f >= 103:
-                red_flags.append(f"Very high fever ({temperature_f}°F)")
-            elif temperature_f >= 100.4:
-                yellow_flags.append(f"Elevated temperature ({temperature_f}°F)")
-
-        if heart_rate is not None:
-            if heart_rate > 120 or heart_rate < 50:
-                red_flags.append(f"Critical heart rate ({heart_rate} bpm)")
-            elif heart_rate > 100 or heart_rate < 60:
-                yellow_flags.append(f"Abnormal heart rate ({heart_rate} bpm)")
-
-        if spo2 is not None:
-            if spo2 < 90:
-                red_flags.append(f"Critical oxygen level ({spo2}%)")
-            elif spo2 < 95:
-                yellow_flags.append(f"Low oxygen saturation ({spo2}%)")
-
-        if systolic_bp is not None:
-            if systolic_bp > 180 or systolic_bp < 80:
-                red_flags.append(f"Critical blood pressure ({systolic_bp} mmHg)")
-            elif systolic_bp > 140 or systolic_bp < 90:
-                yellow_flags.append(f"Elevated blood pressure ({systolic_bp} mmHg)")
-
-        if pain_level >= 8:
-            red_flags.append(f"Severe pain ({pain_level}/10)")
-        elif pain_level >= 5:
-            yellow_flags.append(f"Significant pain ({pain_level}/10)")
-
-        if "Fever (feeling hot)" in general and temperature_f is not None and temperature_f >= 102:
-            yellow_flags.append("Fever with elevated temperature")
-        if duration_days >= 7:
-            yellow_flags.append(f"Symptoms persisting {duration_days} days")
-        if conditions:
-            yellow_flags.append(f"Pre-existing: {', '.join(conditions)}")
-        if "Pregnancy" in conditions and any(
-            s in emergency_sym
-            for s in ["Chest pain or pressure", "Severe shortness of breath", "Severe bleeding"]
-        ):
-            red_flags.append("Pregnancy with critical symptoms")
-
-        crit_symptoms = {
-            "Chest pain or pressure", "Severe shortness of breath",
-            "Sudden weakness/numbness (one side)", "Difficulty speaking",
-            "Loss of consciousness", "Severe bleeding",
-            "Head injury with confusion", "Severe allergic reaction",
-            "Suicidal thoughts", "Severe abdominal pain", "Seizure",
-        }
-        is_emergency = bool(set(emergency_sym) & crit_symptoms) or bool(red_flags) or pain_level >= 9
-        if "Fainting" in general and age is not None and age >= 60:
-            is_emergency = True
-
-        needs_doctor = bool(temperature_f is not None and temperature_f >= 102)
-        needs_doctor = needs_doctor or len(yellow_flags) >= 3 or duration_days >= 7
-        needs_doctor = needs_doctor or pain_level >= 5
-        needs_doctor = needs_doctor or "Headache (severe)" in neuro
-        needs_doctor = needs_doctor or ("Signs of infection (redness, warmth)" in skin)
-        needs_doctor = needs_doctor or ("Chest" in pain_locs and pain_level >= 4)
-        needs_doctor = needs_doctor or {"Vomiting", "Diarrhea"}.issubset(set(digestive))
-
-    if has_any_symptom and is_emergency:
-        triage_label = "EMERGENCY"
-    elif has_any_symptom and needs_doctor:
-        triage_label = "NEEDS DOCTOR"
-    elif has_any_symptom:
-        triage_label = "HOME CARE"
-    else:
-        triage_label = "NONE"
-
-    score = 0.0
-    if temperature_f is not None and temperature_f > 99:
-        score += min(temperature_f - 97, 15)
-    if systolic_bp is not None and (systolic_bp > 140 or systolic_bp < 90):
-        score += max(0.0, min((160 - systolic_bp) / 3, 10))
-    if heart_rate is not None and (heart_rate > 100 or heart_rate < 60):
-        score += max(0.0, min((heart_rate - 70) / 3, 10))
-    if spo2 is not None and spo2 < 95:
-        score += max(0.0, min((100 - spo2) * 2, 10))
-    score += pain_level * 3
-    score += len(red_flags) * 8
-    score += len(yellow_flags) * 4
-    score += len(emergency_sym) * 5
-    score += min(duration_days, 14)
-    severity_score = max(0, min(int(score), 100))
-
-    return {
-        "triage_label": triage_label,
-        "is_emergency": is_emergency,
-        "needs_doctor": needs_doctor,
-        "severity_score": severity_score,
-        "red_flags": red_flags,
-        "yellow_flags": yellow_flags,
-        "has_any_symptom": has_any_symptom,
-        "unmeasured_vitals": unmeasured_vitals,
-    }
 
 
 def assess_clinical_risk(extracted_entities: Dict[str, Any],

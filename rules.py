@@ -117,6 +117,10 @@ def all_rules() -> List[Rule]:
         engine.ABSENCE_RED_FLAGS,
         engine.CRITICAL_RED_FLAGS,
         engine.CONCERNING_FLAGS,
+        # Numeric rules (measured vitals). No text pattern to match, but they
+        # still carry an id, a tier and a description, so they belong to the
+        # ruleset hash.
+        engine.VITAL_RED_FLAGS,
         router.EMERGENCY_CRITERIA,
         router.URGENT_CRITERIA,
         router.NON_URGENT_CRITERIA,

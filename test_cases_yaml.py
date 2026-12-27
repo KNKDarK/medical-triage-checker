@@ -1,0 +1,156 @@
+"""
+Run cases.yaml through the engine, one pytest case per entry.
+
+The corpus is deliberately data, not code: a clinician or reviewer can add a
+case without reading Python, and a mismatch prints the whole expected-vs-actual
+result rather than a bare assertion. Do not edit an ``expect:`` value to make a
+failure go away - either the rule changed on purpose (then say so in the case's
+``divergence:`` / ``note:``) or the rule is wrong.
+"""
+
+import os
+
+import pytest
+
+from assessment import assess_narrative, build_assessment
+from checklist import entities_from_checklist, vitals_from_checklist
+
+CASES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cases.yaml")
+VITAL_KEYS = ("temperature_f", "heart_rate", "spo2", "systolic_bp")
+REQUIRED_FIELDS = ("name", "kind", "input", "expect")
+KNOWN_KINDS = ("narrative", "checklist")
+
+
+def load_cases():
+    """Parse cases.yaml, or skip the file if PyYAML is unavailable."""
+    yaml = pytest.importorskip("yaml", reason="PyYAML is needed to run cases.yaml")
+    with open(CASES_PATH, encoding="utf-8") as handle:
+        document = yaml.safe_load(handle)
+    return document.get("cases", [])
+
+
+CASES = load_cases()
+
+
+def _run(case):
+    """Run one case and return (assessment or None, exception or None)."""
+    inputs = dict(case["input"] or {})
+    try:
+        if case["kind"] == "narrative":
+            return assess_narrative(inputs.get("narrative", "")), None
+
+        if case["kind"] == "checklist":
+            vitals = inputs.pop("vitals", None) or {}
+            entities = entities_from_checklist(**inputs)
+            return build_assessment(entities, vitals_from_checklist(**vitals)), None
+
+        raise AssertionError(f"unknown kind {case['kind']!r}")
+    except Exception as exc:  # noqa: BLE001 - the expected error is part of the case
+        return None, exc
+
+
+def _describe(case, assessment, error, problems):
+    lines = [f"case {case['name']!r} ({case['kind']}) failed:"]
+    for problem in problems:
+        lines.append(f"  - {problem}")
+    lines.append(f"  input: {case['input']}")
+    if error is not None:
+        lines.append(f"  raised: {type(error).__name__}: {error}")
+    if assessment is not None:
+        lines.append(f"  tier: {assessment.tier}")
+        lines.append(f"  score: {assessment.score}")
+        lines.append(f"  red_flags: {list(assessment.red_flags)}")
+        lines.append(f"  missing_data: {list(assessment.missing_data)}")
+        lines.append(f"  reasons: {list(assessment.reasons)}")
+        lines.append(f"  unmeasured_vitals: {list(assessment.unmeasured_vitals)}")
+        lines.append(f"  ruleset_version: {assessment.ruleset_version}")
+    if case.get("divergence"):
+        lines.append(f"  recorded divergence: {case['divergence']}")
+    return "\n".join(lines)
+
+
+def _check(case, assessment, error):
+    """Return a list of human-readable problems for one case."""
+    expected = case["expect"] or {}
+    problems = []
+
+    if "error" in expected:
+        wanted = {"ValueError": ValueError, "TypeError": TypeError}[expected["error"]]
+        if error is None:
+            problems.append(f"expected {expected['error']}, but the case succeeded")
+        elif not isinstance(error, wanted):
+            problems.append(f"expected {expected['error']}, got {type(error).__name__}")
+        return problems
+
+    if error is not None:
+        problems.append(f"unexpected {type(error).__name__}: {error}")
+        return problems
+
+    actual = assessment.tier
+    if "tier" in expected and actual != expected["tier"]:
+        problems.append(f"tier: expected {expected['tier']}, got {actual}")
+
+    if "score" in expected and assessment.score != expected["score"]:
+        problems.append(f"score: expected {expected['score']}, got {assessment.score}")
+
+    for flag in expected.get("red_flags_include", []):
+        if flag not in assessment.red_flags:
+            problems.append(f"missing expected red flag {flag!r}")
+
+    for flag in expected.get("red_flags_absent", []):
+        if flag in assessment.red_flags:
+            problems.append(f"red flag {flag!r} must not be raised")
+
+    if "unmeasured_vitals" in expected:
+        actual_count = len(assessment.unmeasured_vitals)
+        if actual_count != expected["unmeasured_vitals"]:
+            problems.append(
+                f"unmeasured_vitals: expected {expected['unmeasured_vitals']}, "
+                f"got {actual_count} ({list(assessment.unmeasured_vitals)})"
+            )
+
+    return problems
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case.get("name", "?") for case in CASES])
+def test_case(case):
+    """Each case in cases.yaml must reproduce its recorded outcome."""
+    assessment, error = _run(case)
+    problems = _check(case, assessment, error)
+    assert not problems, _describe(case, assessment, error, problems)
+
+
+def test_corpus_is_well_formed_and_not_empty():
+    """The corpus itself is data that can rot: check its shape."""
+    assert CASES, "cases.yaml must contain at least one case"
+
+    names = [case.get("name") for case in CASES]
+    assert len(names) == len(set(names)), f"duplicate case names: {names}"
+
+    problems = []
+    for index, case in enumerate(CASES):
+        label = case.get("name") or f"case #{index}"
+        missing = [field for field in REQUIRED_FIELDS if field not in case]
+        if missing:
+            problems.append(f"{label}: missing {missing}")
+        if case.get("kind") not in KNOWN_KINDS:
+            problems.append(f"{label}: unknown kind {case.get('kind')!r}")
+        if not case.get("expect"):
+            problems.append(f"{label}: empty expect block")
+    assert not problems, "cases.yaml problems:\n  " + "\n  ".join(problems)
+
+
+def test_divergences_from_the_retired_scorer_are_recorded():
+    """
+    Every case whose tier differs from the retired checklist scorer must say so.
+
+    This keeps the de-escalations in the open: a case that changed behaviour
+    without a written reason is exactly what this corpus exists to prevent.
+    """
+    undocumented = [
+        case["name"] for case in CASES
+        if case["kind"] == "checklist"
+        and case.get("tags", []) and "known-gap" in case.get("tags", [])
+        and not case.get("divergence")
+    ]
+    assert not undocumented, f"known-gap cases without a divergence note: {undocumented}"

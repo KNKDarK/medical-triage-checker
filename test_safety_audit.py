@@ -26,9 +26,10 @@ from pathlib import Path
 import pytest
 
 import medtriage
+from assessment import build_assessment
+from checklist import entities_from_checklist, vitals_from_checklist
 from clinical_risk_assessment import (
     ClinicalRiskAssessmentEngine,
-    assess_checklist_symptoms,
     assess_clinical_risk,
     build_vitals,
     validate_vitals,
@@ -291,12 +292,15 @@ class TestVitalsSafety:
 
     def test_checklist_scorer_rejects_impossible_vitals(self):
         with pytest.raises(ValueError):
-            assess_checklist_symptoms(general_symptoms=["Fatigue"], spo2=150)
+            vitals_from_checklist(spo2=150)
 
     def test_impossible_vitals_cannot_yield_a_reassuring_tier(self):
         # Before the fix an SpO2 of 150 scored 0 and returned HOME CARE.
         with pytest.raises(ValueError):
-            assess_checklist_symptoms(general_symptoms=["Fatigue"], spo2=150)
+            build_assessment(
+                entities_from_checklist(general_symptoms=["Fatigue"]),
+                vitals_from_checklist(spo2=150),
+            )
 
     def test_non_numeric_vitals_rejected(self):
         with pytest.raises(ValueError):
@@ -455,14 +459,15 @@ class TestRuleCoverage:
 # ---------------------------------------------------------------------------
 # Cross-front-door parity
 # ---------------------------------------------------------------------------
+_VITAL_KWARGS = ("temperature_f", "heart_rate", "spo2", "systolic_bp")
+
+
 def _checklist_tier(**kwargs):
-    label = assess_checklist_symptoms(**kwargs)["triage_label"]
-    return {
-        "EMERGENCY": "EMERGENCY",
-        "NEEDS DOCTOR": "URGENT",
-        "HOME CARE": "HOME-CARE",
-        "NONE": "UNDETERMINED",
-    }[label]
+    """Care tier of a checklist selection, through the shared engine."""
+    vitals = {key: kwargs.pop(key) for key in _VITAL_KWARGS if key in kwargs}
+    return build_assessment(
+        entities_from_checklist(**kwargs), vitals_from_checklist(**vitals)
+    ).tier
 
 
 def _free_text_tier(text):

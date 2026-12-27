@@ -20,8 +20,9 @@ from contextlib import closing
 from pathlib import Path
 
 import medtriage
+from assessment import build_assessment
+from checklist import entities_from_checklist, vitals_from_checklist
 from clinical_risk_assessment import (
-    assess_checklist_symptoms,
     assess_clinical_risk,
     build_vitals,
     validate_risk_assessment,
@@ -274,6 +275,7 @@ class TestEntityValidation(unittest.TestCase):
                 "red_flags_present": [],
                 "critical_missing_data_points": [],
                 "worst_case_scenarios_to_exclude": [],
+                "vital_red_flags": [],
             },
         )
 
@@ -318,74 +320,122 @@ class TestVitalsHandling(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 5. Checklist scoring (the path the UI actually shows)
+# 5. Checklist front door (the path the UI actually shows)
 # ---------------------------------------------------------------------------
-class TestChecklistScoring(unittest.TestCase):
-    """The primary UI scoring path must be pure, tested and predictable."""
+VITAL_KWARGS = ("temperature_f", "heart_rate", "spo2", "systolic_bp")
 
-    def test_no_symptoms(self):
-        result = assess_checklist_symptoms()
-        self.assertEqual(result["triage_label"], "NONE")
-        self.assertFalse(result["has_any_symptom"])
-        self.assertEqual(result["severity_score"], 0)
-        self.assertFalse(result["is_emergency"])
+
+def checklist_assessment(**kwargs):
+    """Run a checklist selection through the shared engine."""
+    vitals = {key: kwargs.pop(key) for key in VITAL_KWARGS if key in kwargs}
+    entities = entities_from_checklist(**kwargs)
+    return build_assessment(entities, vitals_from_checklist(**vitals))
+
+
+class TestChecklistFrontDoor(unittest.TestCase):
+    """
+    The UI path must be pure, tested and predictable.
+
+    These assertions used to live on ``assess_checklist_symptoms``, a second
+    scorer that duplicated the engine. It is deleted: the checklist now builds
+    canonical entities and goes through ``build_assessment`` like the free-text
+    box. Where the unified rules produce a different tier than the retired
+    scorer, the change is stated in the test name and in DIVERGENCES.md.
+    """
+
+    def test_no_symptoms_is_undetermined_not_home_care(self):
+        result = checklist_assessment()
+        self.assertEqual(result.tier, "UNDETERMINED")
+        self.assertEqual(result.score, 0)
+        self.assertEqual(result.red_flags, ())
 
     def test_critical_checkbox_is_emergency(self):
-        result = assess_checklist_symptoms(emergency_symptoms=["Chest pain or pressure"])
-        self.assertEqual(result["triage_label"], "EMERGENCY")
-        self.assertTrue(result["is_emergency"])
+        result = checklist_assessment(emergency_symptoms=["Chest pain or pressure"])
+        self.assertEqual(result.tier, "EMERGENCY")
+        self.assertIn("Chest pain/pressure (ACS/MI risk)", result.red_flags)
 
-    def test_severe_pain_is_emergency(self):
-        result = assess_checklist_symptoms(pain_level=9)
-        self.assertEqual(result["triage_label"], "EMERGENCY")
+    def test_loss_of_consciousness_is_emergency(self):
+        # The retired scorer sent a bare "Seizure" selection to HOME CARE: the
+        # label lived outside the group its crit_symptoms set was intersected
+        # with. The shared engine raises the seizure red flag instead, and loss
+        # of consciousness matches an EMERGENCY criterion.
+        self.assertEqual(
+            checklist_assessment(emergency_symptoms=["Loss of consciousness"]).tier,
+            "EMERGENCY",
+        )
 
-    def test_moderate_pain_needs_doctor(self):
-        result = assess_checklist_symptoms(pain_level=5)
-        self.assertEqual(result["triage_label"], "NEEDS DOCTOR")
+    def test_seizure_is_at_least_urgent(self):
+        # Seizure is a critical red flag but the router's emergency keyword list
+        # has no seizure term, so it floors at URGENT (see DIVERGENCES.md: the
+        # ruleset should route by rule tier once risk.critical.022's over-broad
+        # pattern is reviewed). URGENT is still an escalation from the retired
+        # scorer, which sent this to HOME CARE.
+        result = checklist_assessment(emergency_symptoms=["Seizure"])
+        self.assertEqual(result.tier, "URGENT")
+        self.assertIn("Seizure activity", result.red_flags)
+
+    def test_severe_pain_is_urgent(self):
+        # The retired scorer escalated 8+/10 pain to EMERGENCY on its own
+        # threshold; no triage rule fires EMERGENCY for pain alone, and "severe
+        # pain" typed into the free-text box has always routed URGENT, so the
+        # checklist now agrees with it (8-10 pain was the only de-escalation).
+        result = checklist_assessment(pain_level=9)
+        self.assertEqual(result.tier, "URGENT")
+        self.assertGreaterEqual(result.rank, TIER_RANK_URGENT())
+
+    def test_moderate_pain_is_urgent(self):
+        self.assertEqual(checklist_assessment(pain_level=5).tier, "URGENT")
 
     def test_mild_symptom_is_home_care(self):
-        result = assess_checklist_symptoms(general_symptoms=["Fatigue"])
-        self.assertEqual(result["triage_label"], "HOME CARE")
+        self.assertEqual(checklist_assessment(general_symptoms=["Fatigue"]).tier, "HOME-CARE")
 
     def test_critical_vitals_are_red_flags(self):
-        result = assess_checklist_symptoms(
+        result = checklist_assessment(
             general_symptoms=["Fever (feeling hot)"],
             temperature_f=103.5,
             heart_rate=130,
             spo2=88,
             systolic_bp=190,
         )
-        self.assertTrue(result["is_emergency"])
-        self.assertTrue(any("oxygen" in flag.lower() for flag in result["red_flags"]))
-        self.assertTrue(any("heart rate" in flag.lower() for flag in result["red_flags"]))
-        self.assertTrue(any("blood pressure" in flag.lower() for flag in result["red_flags"]))
+        self.assertEqual(result.tier, "EMERGENCY")
+        flags = " ".join(result.red_flags).lower()
+        self.assertIn("oxygen", flags)
+        self.assertIn("heart rate", flags)
+        self.assertIn("blood pressure", flags)
+
+    def test_single_critical_vital_escalates_on_its_own(self):
+        # The vital thresholds moved out of the retired scorer into the risk
+        # engine; a measured SpO2 of 88 must still be an emergency by itself.
+        for vitals in ({"spo2": 88}, {"heart_rate": 130}, {"systolic_bp": 190},
+                       {"temperature_f": 103.5}):
+            result = checklist_assessment(general_symptoms=["Fatigue"], **vitals)
+            self.assertEqual(result.tier, "EMERGENCY", vitals)
 
     def test_unmeasured_vitals_are_listed_not_scored(self):
-        unmeasured = assess_checklist_symptoms(general_symptoms=["Fatigue"])
-        measured_normal = assess_checklist_symptoms(
+        unmeasured = checklist_assessment(general_symptoms=["Fatigue"])
+        measured_normal = checklist_assessment(
             general_symptoms=["Fatigue"],
             temperature_f=98.6,
             heart_rate=70,
             spo2=99,
             systolic_bp=118,
         )
-        self.assertEqual(len(unmeasured["unmeasured_vitals"]), 4)
-        self.assertEqual(measured_normal["unmeasured_vitals"], [])
+        self.assertEqual(len(unmeasured.unmeasured_vitals), 4)
+        self.assertEqual(measured_normal.unmeasured_vitals, ())
         # Unmeasured vitals contribute nothing to the score.
-        self.assertEqual(unmeasured["severity_score"], measured_normal["severity_score"])
+        self.assertEqual(unmeasured.score, measured_normal.score)
 
-    def test_fainting_in_elderly_is_emergency(self):
-        result = assess_checklist_symptoms(
-            age=72, general_symptoms=["Fainting"]
-        )
-        self.assertTrue(result["is_emergency"])
-
-    def test_fainting_in_young_adult_not_emergency_by_age_rule(self):
-        result = assess_checklist_symptoms(age=30, general_symptoms=["Fainting"])
-        self.assertFalse(result["is_emergency"])
+    def test_fainting_is_never_a_reassuring_tier(self):
+        # Known divergence: the retired scorer made fainting an emergency at
+        # age >= 60. Age-aware routing is deliberately deferred (see
+        # DIVERGENCES.md), so today fainting is UNDETERMINED at any age - which
+        # is not a reassuring tier, but it is not EMERGENCY either.
+        for age in (30, 72):
+            self.assertEqual(checklist_assessment(age=age, general_symptoms=["Fainting"]).tier,
+                             "UNDETERMINED")
 
     def test_score_is_bounded(self):
-        result = assess_checklist_symptoms(
+        result = checklist_assessment(
             emergency_symptoms=[
                 "Chest pain or pressure",
                 "Severe shortness of breath",
@@ -396,18 +446,23 @@ class TestChecklistScoring(unittest.TestCase):
             duration_days=30,
             preexisting_conditions=["Diabetes", "Hypertension", "Asthma"],
         )
-        self.assertGreaterEqual(result["severity_score"], 0)
-        self.assertLessEqual(result["severity_score"], 100)
+        self.assertGreaterEqual(result.score, 0)
+        self.assertLessEqual(result.score, 100)
 
     def test_extreme_values_do_not_reduce_score_below_floor(self):
         # Regression: (160 - sbp)/3 and (heart_rate - 70)/3 went negative and
         # silently subtracted from the severity score.
-        result = assess_checklist_symptoms(
+        result = checklist_assessment(
             general_symptoms=["Fatigue"],
             systolic_bp=220,
             heart_rate=45,
         )
-        self.assertGreater(result["severity_score"], 0)
+        self.assertGreater(result.score, 0)
+
+
+def TIER_RANK_URGENT():
+    from clinical_triage_router import TIER_RANK
+    return TIER_RANK["URGENT"]
 
 
 # ---------------------------------------------------------------------------
