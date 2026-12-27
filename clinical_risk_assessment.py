@@ -12,8 +12,9 @@ Always defer to qualified healthcare professionals for actual clinical decisions
 """
 
 import json
+import re
 from typing import Dict, List, Optional, Any
-from dataclasses import dataclass, asdict, field
+from dataclasses import dataclass, asdict, field, replace
 
 from medical_entity_extractor import validate_extracted_entities
 from negation import search_unnegated
@@ -27,11 +28,11 @@ class ClinicalRiskAssessment:
     red_flags_present: List[str] = field(default_factory=list)
     critical_missing_data_points: List[str] = field(default_factory=list)
     worst_case_scenarios_to_exclude: List[str] = field(default_factory=list)
-    #: Flags raised by a *measured* vital sign rather than by text (e.g.
-    #: "Critical oxygen level (88%)"). The triage router escalates these
-    #: unconditionally: a measured vital outside the critical range is an
-    #: emergency whatever the narrative says.
-    vital_red_flags: List[str] = field(default_factory=list)
+    #: Tier of each flag in ``red_flags_present``, taken from the rule that
+    #: raised it. The triage router reads this instead of matching flag wording
+    #: against a second, hand-maintained keyword list, so a rule's tier is the
+    #: single source of truth for "is this an emergency?".
+    red_flag_tiers: Dict[str, str] = field(default_factory=dict)
 
     def to_json(self) -> str:
         """Convert to JSON string."""
@@ -71,6 +72,26 @@ class ClinicalRiskAssessmentEngine:
             description="Measured systolic BP > 180 or < 80 mmHg",
         ),
     }
+
+    # AGE-CONDITIONED RED FLAGS. A rule whose trigger is a symptom *plus* a
+    # patient attribute cannot live in a plain text table, so it is evaluated in
+    # code - but it is still a Rule with an id and a tier, so it appears in the
+    # ruleset hash and in scripts/lint_rules.py like every other rule.
+    CONTEXT_RED_FLAGS = {
+        "risk.fainting.elderly": Rule(
+            id="risk.fainting.elderly",
+            tier="EMERGENCY",
+            patterns=("fainting", "fainted", "syncope", "passed out"),
+            description="Fainting at age 60 or older",
+        ),
+    }
+
+    # "Altered mental status" is an emergency, not merely "concerning": the
+    # retired routing keyword list already treated it as one (it matched the
+    # literal words "altered mental"), so promoting the rule keeps that behaviour
+    # while making the rule table the only place a tier comes from.
+    # Clinician review needed - like every rule here, it is unverified.
+    _ALTERED_MENTAL_RULE_ID = "risk.concerning.006"
 
     # ABSENT NORMAL FUNCTION - matched *without* negation filtering, because the
     # denial is the finding: "no pulse" is an arrest, not a denied pulse.
@@ -118,7 +139,9 @@ class ClinicalRiskAssessmentEngine:
         r'\bthroat\s+swelling|swollen\s+throat': 'Throat swelling (airway compromise)',
         
         # Severe abdominal emergencies
-        r'(?:severe|acute|sudden)\s+(?:abdominal\s+)?pain': 'Severe abdominal pain (AAA/perforation risk)',
+        # `abdominal` is required: without it this rule fired on any severe or
+        # acute pain (a knee, a tooth) and raised a AAA/perforation flag.
+        r'(?:severe|acute|sudden)\s+(?:abdominal|abdomen|belly)\s+pain': 'Severe abdominal pain (AAA/perforation risk)',
         r'\bperitonitis': 'Peritonitis indicators',
         
         # Other critical conditions
@@ -141,6 +164,14 @@ class ClinicalRiskAssessmentEngine:
          r'(?:severe|profuse)\s+(?:bleeding|hemorrhage)': 'Significant bleeding',
          r'\bstroke\b': 'Possible stroke',
      }, prefix="risk.concerning", tier="URGENT")
+    # Promote "Altered mental status" to EMERGENCY (see the note above the flag
+    # tables). `replace` keeps the same id and pattern; only the tier changes.
+    _altered_mental = CONCERNING_FLAGS[_ALTERED_MENTAL_RULE_ID]
+    assert _altered_mental.description == "Altered mental status", (
+        "risk.concerning.006 is no longer the altered-mental-status rule; the "
+        "tier promotion below would silently apply to the wrong rule"
+    )
+    CONCERNING_FLAGS[_ALTERED_MENTAL_RULE_ID] = replace(_altered_mental, tier="EMERGENCY")
 
     # CRITICAL DATA GAPS - Missing information that significantly impacts risk assessment
     # Format: (symptom_pattern, required_data_point)
@@ -307,6 +338,14 @@ class ClinicalRiskAssessmentEngine:
 
     def __init__(self):
         """Initialize the risk assessment engine."""
+        # Description -> tier of every rule that can raise a flag, so a flag can
+        # be routed by the tier of the rule that produced it.
+        self._flag_tiers: Dict[str, str] = {}
+        for table in (self.ABSENCE_RED_FLAGS, self.CRITICAL_RED_FLAGS,
+                      self.CONCERNING_FLAGS, self.VITAL_RED_FLAGS,
+                      self.CONTEXT_RED_FLAGS):
+            for rule in table.values():
+                self._flag_tiers.setdefault(rule.description, rule.tier)
 
     def assess(self, extracted_entities: Dict[str, Any], 
                additional_vitals: Optional[Dict[str, Any]] = None) -> ClinicalRiskAssessment:
@@ -325,11 +364,18 @@ class ClinicalRiskAssessmentEngine:
         # Combine extracted entities and vitals into searchable text
         searchable_text = self._prepare_searchable_text(extracted_entities, additional_vitals)
         
-        # 1. Detect critical red flags: text rules first, then measured vitals.
-        text_flags = self._detect_red_flags(searchable_text)
+        # 1. Detect critical red flags: text rules, then age-conditioned rules,
+        #    then measured vitals. Each flag keeps the tier of its rule.
+        flags = self._detect_red_flags(searchable_text)
+        flags += self._detect_context_red_flags(extracted_entities, searchable_text)
         vital_flags = self._detect_vital_red_flags(additional_vitals)
-        assessment.red_flags_present = text_flags + list(vital_flags)
-        assessment.vital_red_flags = list(vital_flags)
+        flags += list(vital_flags)
+
+        assessment.red_flags_present = flags
+        assessment.red_flag_tiers = {
+            flag: (vital_flags.get(flag) or self._flag_tiers.get(flag, "URGENT"))
+            for flag in flags
+        }
         
         # 2. Identify critical missing data points
         assessment.critical_missing_data_points = self._identify_gaps(
@@ -412,29 +458,53 @@ class ClinicalRiskAssessmentEngine:
         
         return red_flags
 
-    def _detect_vital_red_flags(self,
-                                additional_vitals: Optional[Dict[str, Any]]) -> List[str]:
+    def _detect_context_red_flags(self, extracted_entities: Dict[str, Any],
+                                  searchable_text: str) -> List[str]:
         """
-        Return a flag for every measured vital outside its critical range.
+        Return flags from rules that need a patient attribute as well as text.
 
-        A vital that was not measured is skipped: absent is not normal.
+        Today that is one rule: fainting in someone aged 60 or over. Denials are
+        respected ("no fainting" raises nothing).
+        """
+        age = extracted_entities.get("age")
+        flags: List[str] = []
+        if age is None:
+            return flags
+
+        for rule in self.CONTEXT_RED_FLAGS.values():
+            if "age 60" in rule.description and age < 60:
+                continue
+            if any(search_unnegated(p, searchable_text, re.IGNORECASE) for p in rule.patterns):
+                flags.append(rule.description)
+        return flags
+
+    def _detect_vital_red_flags(self,
+                                additional_vitals: Optional[Dict[str, Any]]
+                                ) -> Dict[str, str]:
+        """
+        Return {flag: tier} for every measured vital outside its critical range.
+
+        A vital that was not measured is skipped: absent is not normal. The tier
+        is carried alongside the flag because the flag text contains the value
+        ("Critical oxygen level (88%)") and therefore cannot be looked up in the
+        rule table by description.
         """
         if not additional_vitals:
-            return []
+            return {}
 
-        flags: List[str] = []
+        flags: Dict[str, str] = {}
 
         temperature = additional_vitals.get("temperature")
         if temperature is not None and temperature >= 103:
-            flags.append(f"Very high fever ({temperature:g} F) - sepsis risk")
+            flags[f"Very high fever ({temperature:g} \u00b0F) - sepsis risk"] = "EMERGENCY"
 
         heart_rate = additional_vitals.get("heart_rate")
         if heart_rate is not None and (heart_rate > 120 or heart_rate < 50):
-            flags.append(f"Critical heart rate ({heart_rate:g} bpm)")
+            flags[f"Critical heart rate ({heart_rate:g} bpm)"] = "EMERGENCY"
 
         spo2 = additional_vitals.get("spo2")
         if spo2 is not None and spo2 < 90:
-            flags.append(f"Critical oxygen level ({spo2:g}%)")
+            flags[f"Critical oxygen level ({spo2:g}%)"] = "EMERGENCY"
 
         systolic = additional_vitals.get("blood_pressure")
         if systolic is not None and str(systolic).strip() != "":
@@ -443,7 +513,7 @@ class ClinicalRiskAssessmentEngine:
             except (TypeError, ValueError):
                 systolic_value = None
             if systolic_value is not None and (systolic_value > 180 or systolic_value < 80):
-                flags.append(f"Critical blood pressure ({systolic_value:g} mmHg)")
+                flags[f"Critical blood pressure ({systolic_value:g} mmHg)"] = "EMERGENCY"
 
         return flags
 
@@ -661,7 +731,6 @@ RISK_ASSESSMENT_FIELDS = (
     "red_flags_present",
     "critical_missing_data_points",
     "worst_case_scenarios_to_exclude",
-    "vital_red_flags",
 )
 
 
@@ -710,6 +779,16 @@ def validate_risk_assessment(risk_assessment: Optional[Dict[str, Any]],
             if item.strip():
                 cleaned.append(item.strip())
         normalised[field_name] = cleaned
+
+    # Tier of each flag. A caller that builds a risk dict by hand may omit it;
+    # the router then falls back to matching the flag text against the rules.
+    tiers = risk_assessment.get("red_flag_tiers") or {}
+    if not isinstance(tiers, dict):
+        raise TypeError(
+            f"{source}['red_flag_tiers'] must be a dict of flag -> tier, "
+            f"got {type(tiers).__name__}"
+        )
+    normalised["red_flag_tiers"] = {str(flag): str(tier) for flag, tier in tiers.items()}
 
     return normalised
 

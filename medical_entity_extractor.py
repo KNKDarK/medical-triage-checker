@@ -39,6 +39,10 @@ class MedicalEntity:
     #: list; the checklist front door fills them in. Recorded, never used as a
     #: symptom.
     risk_factors: List[str] = None
+    #: The words this extraction came from, kept verbatim. Corrections happen to
+    #: ``symptoms_found``; the original wording must survive so the clinician
+    #: handoff can show what was actually said. Never matched against rules.
+    raw_narrative: str = ""
 
     def __post_init__(self):
         if self.symptoms_found is None:
@@ -198,7 +202,12 @@ class MedicalEntityExtractor:
         narrative_lower = normalise(narrative)
         
         entity = MedicalEntity()
-        
+
+        # Keep the words the patient actually used. Corrections edit
+        # ``symptoms_found``; this field is never matched against rules, so a
+        # removed finding cannot keep firing through it.
+        entity.raw_narrative = str(narrative or "")
+
         # Extract age
         entity.age = self._extract_age(narrative_lower)
         
@@ -378,7 +387,7 @@ ENTITY_LIST_FIELDS = (
     "risk_factors",
 )
 
-ENTITY_TEXT_FIELDS = ("chief_complaint", "timeline_onset")
+ENTITY_TEXT_FIELDS = ("chief_complaint", "timeline_onset", "raw_narrative")
 
 
 def validate_extracted_entities(extracted_entities: Dict[str, Any],

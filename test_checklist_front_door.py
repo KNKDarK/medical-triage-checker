@@ -22,6 +22,7 @@ import json
 import pytest
 
 from assessment import DISCLAIMER, Assessment, assess_narrative, build_assessment
+from rules import all_rules
 from checklist import (
     CHECKLIST_GROUPS,
     COMBINATION_PHRASES,
@@ -146,12 +147,11 @@ RETIRED_SCORER_TIERS = {
     "Skin discoloration": "HOME-CARE",
 }
 
-# Documented de-escalations: each one is explained in DIVERGENCES.md and in the
-# commit that removed the second scorer.
-RECORDED_DE_ESCALATIONS = {
-    "pain 8/10",
-    "Fainting age 72",
-    "Signs of infection (redness, warmth)",
+# Restored in commit 4 as explicit rules (see DIVERGENCES.md). Kept as data so
+# the labels and the rules stay paired in one place.
+RESTORED_AS_RULES = {
+    "Fainting": "triage.non_urgent.fainting",
+    "Signs of infection (redness, warmth)": "triage.urgent.skin_infection",
 }
 
 
@@ -224,20 +224,32 @@ class TestNoSilentDeEscalation:
         (group, label) for group, _, labels in CHECKLIST_GROUPS for label in labels
     ])
     def test_label_never_gets_less_urgent(self, group, label):
+        """No label may become less urgent than the scorer it replaced.
+
+        There is no exemption list any more: commit 4 restored the two labels
+        that used to need one (fainting, signs of infection) as explicit rules,
+        so this runs over all 48 labels with nothing skipped.
+        """
         before = RETIRED_SCORER_TIERS[label]
         after = tier_for_label(group, label)
-        if label in RECORDED_DE_ESCALATIONS:
-            pytest.skip(f"{label}: recorded de-escalation, see DIVERGENCES.md")
         assert TIER_RANK[after] >= TIER_RANK[before], (
             f"{label!r}: {before} -> {after} (unrecorded de-escalation)"
         )
 
-    def test_recorded_de_escalations_still_hold(self):
-        # If one of these is fixed, its name must move out of the set above -
-        # which fails this test on purpose.
-        assert tier_for_label("general", "Fainting") == "UNDETERMINED"
-        assert tier_for_label("skin", "Signs of infection (redness, warmth)") == "UNDETERMINED"
+    def test_restored_labels_route_through_their_own_rules(self):
+        # These two were de-escalations in commit 2; they are explicit rules now.
+        engine_rules = {rule.id for rule in all_rules()}
+        for label, rule_id in RESTORED_AS_RULES.items():
+            assert rule_id in engine_rules, f"{rule_id} missing from the ruleset"
+
+        assert tier_for_label("general", "Fainting") == "NON-URGENT"
+        assert tier_for_label("skin", "Signs of infection (redness, warmth)") == "URGENT"
+
+    def test_pain_policy_is_unchanged_and_intentional(self):
+        # Deliberate policy: 8-9/10 pain is URGENT, not EMERGENCY. Awaiting
+        # clinician review; recorded in cases.yaml and DIVERGENCES.md.
         assert assess_checklist(pain_level=8).tier == "URGENT"
+        assert assess_checklist(pain_level=9).tier == "URGENT"
 
     def test_every_label_produces_some_tier(self):
         for group, _, labels in CHECKLIST_GROUPS:

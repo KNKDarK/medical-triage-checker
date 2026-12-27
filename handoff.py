@@ -17,6 +17,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from assessment import Assessment
 from text_normalisation import tidy
+from understanding import paediatric_vitals_warning
 
 __all__ = ["build_handoff", "HANDOFF_HEADER"]
 
@@ -45,17 +46,25 @@ def _items(values: Optional[Iterable[str]], empty: str) -> str:
 
 def build_handoff(entities: Dict[str, Any],
                   vitals: Optional[Dict[str, Any]],
-                  assessment: Assessment) -> str:
+                  assessment: Assessment,
+                  corrected: bool = False) -> str:
     """
     Render the clinician handoff card.
+
+    The card shows two different things on purpose: the **original words** the
+    patient gave (``entities["raw_narrative"]``, which corrections never touch)
+    and the **corrected findings** that the rules actually scored. A clinician
+    needs to know that the patient read the extraction back and changed it.
 
     Args:
         entities: Canonical entities (after any patient correction).
         vitals: Measured vitals; unmeasured values must be absent, not None.
         assessment: The final :class:`assessment.Assessment`.
+        corrected: True when the patient edited the extracted findings.
 
     Returns:
-        Plain text, ready to copy or download.
+        Plain text, ready to copy or download. Never HTML: the UI renders it in
+        ``st.code`` and downloads it as ``.txt``.
     """
     vitals = vitals or {}
     lines: List[str] = []
@@ -75,6 +84,16 @@ def build_handoff(entities: Dict[str, Any],
             who.append(str(sex))
         lines.append("WHO: " + ", ".join(who))
 
+    # Original wording first: it is the one thing a correction cannot change.
+    raw_narrative = tidy(entities.get("raw_narrative", ""))
+    if raw_narrative:
+        lines.append("")
+        lines.append("ORIGINAL WORDS (as given, before any correction)")
+        for chunk in raw_narrative.splitlines() or [raw_narrative]:
+            lines.append("  " + chunk)
+        if corrected:
+            lines.append("  (I edited the findings below after reading them back.)")
+
     lines.append("")
     lines.append("WHAT I REPORTED (extracted by this tool, then checked by me)")
     lines.append("  Findings: " + _items(entities.get("symptoms_found"), "none recorded"))
@@ -92,6 +111,12 @@ def build_handoff(entities: Dict[str, Any],
     lines.append("MEASURED VITALS (blank means not measured, not normal)")
     for key, label, unit in VITAL_DISPLAY:
         lines.append(f"  {label}: {_format_vital(vitals, key, unit)}")
+
+    paediatric_warning = paediatric_vitals_warning(entities.get("age"), vitals)
+    if paediatric_warning:
+        lines.append("")
+        lines.append("WARNING - ADULT VITAL RANGES ONLY")
+        lines.append("  " + paediatric_warning)
 
     lines.append("")
     lines.append(f"THIS TOOL'S TIER: {assessment.tier}")

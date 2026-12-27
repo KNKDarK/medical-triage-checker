@@ -24,7 +24,7 @@ from dataclasses import dataclass, asdict, field
 
 from negation import search_unnegated
 from medical_entity_extractor import validate_extracted_entities
-from clinical_risk_assessment import validate_risk_assessment
+from clinical_risk_assessment import ClinicalRiskAssessmentEngine, validate_risk_assessment
 from rules import Rule, _criteria_rules
 from text_normalisation import normalise
 
@@ -247,6 +247,26 @@ class ClinicalTriageRouter:
             'patient_message': 'Confusion or unusual behavior needs urgent medical evaluation. Go to an urgent care center or emergency room today. Have someone go with you if possible.'
         },
         
+        # Restored after the checklist scorer was retired: it used to send "Signs
+        # of infection (redness, warmth)" to NEEDS DOCTOR, and no rule matched it
+        # afterwards. Tiered URGENT (be seen today) rather than NON-URGENT
+        # because a spreading skin infection can become a systemic one quickly;
+        # conservative choice, unverified, awaiting clinician review.
+        'skin_infection': {
+            'keywords': ['signs of infection', 'skin infection', 'wound infection',
+                         'infected wound'],
+            'justification': 'Signs of a skin or wound infection (spreading redness, warmth, '
+                             'pus) need same-day assessment; an untreated skin infection can '
+                             'spread quickly.',
+            'actions': ['Have the area looked at today at urgent care or your doctor',
+                        'Mark the edge of any redness so you can tell whether it is spreading',
+                        'Go to the ER if there is fever, red streaks, or severe pain'],
+            'patient_message': 'Redness and warmth around a cut or rash can mean an infection is '
+                               'starting. Have it looked at today - urgent care or your doctor can '
+                               'check it quickly. Go to the emergency department if you develop a '
+                               'fever, red streaks spreading from the area, or it becomes very '
+                               'painful.'
+        },
         'severe_vomiting_diarrhea': {
             'keywords': ['persistent vomiting', 'severe diarrhea', 'unable to keep down', 'bloody vomit'],
             'require_exclusion': ['severe_bleeding'],
@@ -295,6 +315,24 @@ class ClinicalTriageRouter:
             'patient_message': 'Minor aches and pains often improve with rest and time. Use ice, over-the-counter pain relief, and rest the area. You can usually manage this at home.'
         },
         
+        # Restored after the checklist scorer was retired. A first faint warrants
+        # an ECG, so this is not HOME-CARE; it is also not URGENT for a young
+        # adult who is now well. Age >= 60 is escalated to EMERGENCY by the
+        # risk.fainting.elderly rule. Conservative choice, unverified.
+        'fainting': {
+            'keywords': ['fainting', 'fainted', 'syncope', 'passed out'],
+            'justification': 'Fainting (syncope) reported. A first faint needs a clinician to '
+                             'check for a heart-rhythm cause even when the person feels normal '
+                             'now, but it does not by itself require emergency care under 60.',
+            'actions': ['Book an appointment within 3 days',
+                        'Do not drive until a clinician has cleared you',
+                        'Go to the ER if it happens again, or with chest pain or palpitations'],
+            'patient_message': 'Fainting can be harmless, but it can also be the first sign of a '
+                               'heart-rhythm problem. Book a routine appointment in the next few '
+                               'days and do not drive until a clinician has cleared you. Call '
+                               'emergency services if you faint again, have chest pain, or your '
+                               'heart races.'
+        },
         'skin_issues': {
             'keywords': ['rash', 'itching', 'mild skin', 'wound care'],
             'require_exclusion': ['severe_bleeding', 'anaphylaxis'],
@@ -420,38 +458,28 @@ class ClinicalTriageRouter:
             extracted_entities, risk_assessment, additional_vitals
         )
 
-        # Step 1: Check for RED FLAGS from risk assessment (strongest signal)
+        # Step 1: Check for RED FLAGS from risk assessment (strongest signal).
+        #
+        # The tier of a flag comes from the rule that raised it, so there is no
+        # second keyword list here to drift out of step with the rule tables.
+        # That duplicate list is why a critical "Seizure activity" flag used to
+        # floor at URGENT while "chest pain" went to EMERGENCY.
         if risk_assessment.get('red_flags_present') and len(risk_assessment['red_flags_present']) > 0:
             red_flags = risk_assessment['red_flags_present']
-            # Most red flags go to EMERGENCY
-            emergency_keywords = [
-                'chest pain', 'breathing', 'respiratory', 'stroke', 'weakness', 'altered mental',
-                'unconscious', 'unresponsive', 'severe bleeding', 'anaphylaxis',
-                'shock', 'septic', 'suicidal', 'homicidal', 'poisoning', 'overdose',
-                # absent normal function / arrest
-                'pulse', 'heartbeat', 'not responding', 'not breathing', 'arrest',
-                'will not stop',
-            ]
-            # A flag raised by a *measured* vital sign is an emergency whatever
-            # the narrative says, so it does not rely on the keyword list below.
-            vital_flags = set(risk_assessment.get('vital_red_flags') or ())
+            flag_tiers = self._resolve_flag_tiers(
+                red_flags, risk_assessment.get('red_flag_tiers') or {}
+            )
+
             for flag in red_flags:
-                if flag in vital_flags:
+                if flag_tiers.get(flag) == 'EMERGENCY':
                     return self._create_decision_from_red_flag(
                         'EMERGENCY', flag, extracted_entities, risk_assessment
                     )
-                flag_lower = flag.lower()
-                for emerg_keyword in emergency_keywords:
-                    if emerg_keyword in flag_lower:
-                        # This is a critical red flag
-                        return self._create_decision_from_red_flag(
-                            'EMERGENCY', flag, extracted_entities, risk_assessment
-                        )
-            
+
             # A flag below EMERGENCY tier must not *cap* the tier: if the same
-            # text matches an EMERGENCY rule ("head injury with confusion" raises
-            # the URGENT "Confusion" flag but is an EMERGENCY bleed/head-injury
-            # criterion), route EMERGENCY.
+            # text (the flag wording is part of the searchable text) matches an
+            # EMERGENCY rule, the patient gets EMERGENCY. This is also what
+            # serves callers that hand-build a risk dict without tiers.
             emergency_match = self._check_criteria_match(
                 searchable_text, self.EMERGENCY_CRITERIA
             )
@@ -566,6 +594,50 @@ class ClinicalTriageRouter:
                 return rule
 
         return None
+
+    def _resolve_flag_tiers(self, red_flags: List[str],
+                            known_tiers: Dict[str, str]) -> Dict[str, str]:
+        """
+        Return a tier for every flag, derived from the rule tables if necessary.
+
+        Flags produced by this repository's risk engine already carry their tier.
+        A hand-built risk dict (the JSON box, a caller outside this repo, an older
+        export) does not, and rather than falling back to a second hand-written
+        keyword list - which is how "Seizure activity" used to be treated as
+        URGENT - the flag text is matched against the rules themselves and the
+        most severe matching rule wins.
+        """
+        resolved = dict(known_tiers)
+        engine = ClinicalRiskAssessmentEngine()
+        tables = (
+            engine.ABSENCE_RED_FLAGS, engine.CRITICAL_RED_FLAGS,
+            engine.CONCERNING_FLAGS, engine.VITAL_RED_FLAGS,
+            engine.CONTEXT_RED_FLAGS,
+        )
+
+        for flag in red_flags:
+            if flag in resolved:
+                continue
+            text = normalise(flag)
+            best = None
+            for table in tables:
+                for rule in table.values():
+                    if normalise(rule.description) == text:
+                        matched = True
+                    else:
+                        matched = any(
+                            re.search(pattern, text, re.IGNORECASE)
+                            for pattern in rule.patterns
+                        )
+                    if not matched:
+                        continue
+                    if best is None or tier_rank(rule.tier) > tier_rank(best):
+                        best = rule.tier
+            # Unknown wording keeps the conservative default: a flag we cannot
+            # attribute is treated as at least urgent.
+            resolved[flag] = best or 'URGENT'
+
+        return resolved
 
     def _has_exclusion_term(self, searchable_text: str, exclusions: List[str]) -> bool:
         """

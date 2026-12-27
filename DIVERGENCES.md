@@ -8,7 +8,7 @@ something here is wrong, the tool can give worse advice than it appears to.
 Two standing facts apply to everything below:
 
 * **Every rule is unverified.** `source`, `reviewer` and `verified` are unset on
-  all 69 rules (`python3 scripts/lint_rules.py`). Nothing here has been reviewed
+  all 72 rules (`python3 scripts/lint_rules.py`). Nothing here has been reviewed
   by a clinician, and no citation has been invented to make a rule look sourced.
 * **The tier comes from the rule tables, never from the score.** `Assessment.score`
   is an ordinal UI indicator (0-100) that weights measured vitals, red flags, the
@@ -28,9 +28,9 @@ Escalations (safer, intended):
 
 | Input | Retired scorer | Now | Why |
 | --- | --- | --- | --- |
-| "Seizure" selected | HOME CARE | URGENT | Seizure raised a critical red flag that the old scorer's `crit_symptoms` set never saw, because the label lived in the neurological group. |
-| "Severe abdominal pain" | HOME CARE | URGENT | Same bug: the label was in the digestive group. |
-| "Confusion" | HOME CARE | URGENT | Matches the altered-mental-status rule. |
+| Seizure selected | HOME CARE | EMERGENCY | Seizure raised a critical red flag that the old scorer's `crit_symptoms` set never saw, because the label lived in the neurological group. |
+| Severe abdominal pain | HOME CARE | EMERGENCY | Same bug: the label was in the digestive group. |
+| Confusion | HOME CARE | URGENT | Matches `risk.concerning.*` altered-mental-status rules. |
 | "Mild shortness of breath" | HOME CARE | URGENT | Matches the URGENT shortness-of-breath rule; the free-text door already did this. |
 | Pain 4/10 in the chest | NEEDS DOCTOR | EMERGENCY | Any chest pain is EMERGENCY by rule; the doors now agree. |
 | Cough / sore throat / rash / itching / nausea | HOME CARE | NON-URGENT | These match explicit NON-URGENT rules rather than the generic "mild" rule. |
@@ -40,12 +40,31 @@ De-escalations (each one is a deliberate, recorded change):
 
 | Input | Retired scorer | Now | Why |
 | --- | --- | --- | --- |
-| Pain 8-9/10 | EMERGENCY | URGENT | The 8/10 emergency cut-off existed only in the retired scorer. No triage rule fires EMERGENCY for pain alone, and "severe pain" in the free-text box has always routed URGENT. If 8+ pain should be EMERGENCY, that needs a rule — with a clinician's sign-off. |
-| Fainting at age >= 60 | EMERGENCY | UNDETERMINED | Age-aware routing is deferred (see section 3). UNDETERMINED is not a reassuring tier, but it is not EMERGENCY either. |
-| "Signs of infection (redness, warmth)" | NEEDS DOCTOR | UNDETERMINED | No rule in the tables matches a skin infection. Needs a rule, not a UI patch. |
+| Pain 8-9/10 | EMERGENCY | URGENT | **Intentional, awaiting clinician review.** The 8/10 cut-off existed only in the retired scorer. No triage rule fires EMERGENCY for pain alone, and severe pain in the free-text box has always routed URGENT. Pinned by `test_pain_policy_is_unchanged_and_intentional`. If 8+ pain should be EMERGENCY, that needs a rule and a clinician's sign-off - not a silent UI threshold. |
 
 Everything else kept its tier; `test_checklist_front_door.py` asserts that for
-all 48 labels, and skips only the three de-escalations listed above.
+all 48 labels, and runs with **no exemptions and no skips**.
+
+### Restored in commit 4
+
+Two labels were de-escalations in commit 2 because nothing in the rule tables
+matched them. Both are explicit rules again, so the rule table is still the only
+place a tier comes from - no second keyword list was reintroduced:
+
+| Input | Retired scorer | After commit 2 | Now | Rule |
+| --- | --- | --- | --- | --- |
+| Fainting, age 30 | NEEDS DOCTOR | UNDETERMINED | NON-URGENT | `triage.non_urgent.fainting` |
+| Fainting, age >= 60 | EMERGENCY | UNDETERMINED | EMERGENCY | `risk.fainting.elderly` (age-conditioned) |
+| Signs of infection (redness, warmth) | NEEDS DOCTOR | UNDETERMINED | URGENT | `triage.urgent.skin_infection` |
+| Seizure | HOME CARE | URGENT | EMERGENCY | routes on the tier of `risk.concerning.*` |
+
+Why the infection rule is URGENT and not NON-URGENT: the retired scorer called it
+NEEDS DOCTOR, which sat between "see someone today" and "book this week". Fainting
+is the case where waiting days is clearly safe (an ECG at a routine appointment);
+untreated cellulitis is the case where it is not, because a spreading skin
+infection can become systemic within a day or two. Both are unverified guesses
+until a clinician reviews them; each rule carries its own `patient_message`
+telling the patient what to watch for in the meantime.
 
 ## 2. Divergences that still exist between the doors
 
@@ -59,8 +78,13 @@ even though they share an engine.
    unitless-temperature prompt (103 in Celsius is not 103 in Fahrenheit).
 2. **Pediatric ranges.** `VITAL_RANGES` and the `risk.vital.*` thresholds are
    adult values. A heart rate of 130 is critical in an adult and normal in an
-   infant, so a paediatric patient can be over-triaged (never under-triaged by
-   these checks). Deferred: age-specific vital ranges.
+   infant, so a paediatric patient can be over-triaged - and, in the other
+   direction, a rate that is abnormal for a child can sit inside the adult range
+   and not be flagged at all. Commit 4 does not fix the ranges; it makes the gap
+   **visible**: when the age is under 18 and any vital was measured, both the
+   "what I understood" step and the clinician handoff card carry
+   `understanding.PEDIATRIC_VITALS_WARNING` (adult ranges only, ask a clinician to
+   interpret). Deferred: age-specific vital ranges.
 3. **Age, sex and onset do not influence routing.** Age is extracted and shown,
    but no rule uses it; onset is only a text field and a score term. Deferred:
    age/sex/onset-aware routing.
@@ -78,17 +102,26 @@ even though they share an engine.
 
 ## 3. Known gaps in the rules themselves
 
-These are recorded in `cases.yaml` with `tags: [known-gap]` so a fix shows up as
-a diff rather than a silent change.
+Closed in commit 4 (recorded here because each was a recorded gap, and a fix is a
+diff, not a silent change):
+
+| Case | Was | Now | How |
+| --- | --- | --- | --- |
+| Seizure | URGENT | EMERGENCY | Routing reads `rule.tier`; the duplicate `emergency_keywords` list is gone. |
+| Fainting | UNDETERMINED at any age | NON-URGENT, EMERGENCY from 60 | `triage.non_urgent.fainting` + the age-conditioned `risk.fainting.elderly`. |
+| Signs of infection | UNDETERMINED | URGENT | `triage.urgent.skin_infection`. |
+| Generic severe pain | EMERGENCY through a mis-scoped rule | UNDETERMINED | `risk.critical.022` now requires an abdominal term, so it means what its description says. Pinned by a near-miss test ("severe knee pain" raises no AAA flag). |
+| Routing wording | Two sources of truth | One | EMERGENCY comes from the flag's rule tier, then from the EMERGENCY criteria, then URGENT. |
+
+Still open:
 
 | Case | Today | Gap |
 | --- | --- | --- |
-| Seizure | URGENT | The critical red flag fires, but the router's emergency keyword list has no seizure term, so it floors at URGENT. |
-| Fainting | UNDETERMINED at any age | No rule matches fainting; the retired scorer's age >= 60 emergency rule is gone until age-aware routing exists. |
-| Signs of infection | UNDETERMINED | No rule matches a skin or wound infection. |
-| Generic "severe pain" / "acute pain" | URGENT | `risk.critical.022` ("Severe abdominal pain (AAA/perforation risk)") matches any severe/acute pain because the `abdominal` group is optional. The pattern is broader than its description; tightening it is a clinical-content change and needs review. |
+| Severe pain outside the abdomen | UNDETERMINED | Tightening `risk.critical.022` removed an accidental safety net: "severe knee pain" now matches nothing, because `triage.urgent.severe_pain` only matches the literal phrases "severe pain" / "acute pain" / "sudden severe". UNDETERMINED is not reassurance, but severe non-abdominal pain should reach URGENT. Needs a reviewed concept for "severe pain, site not covered by the rules", not a wider regex. |
 | Vomiting or diarrhea alone | UNDETERMINED | Only the combination escalates (explicit `COMBINATION_PHRASES` entry), so "cannot keep fluids down" is not lost. |
-| Wording of routes | — | Routing escalates EMERGENCY by keyword list *and* by EMERGENCY-criteria match. Routing by the `tier` field of every rule is the obvious next step, but it needs the pattern above fixed first. |
+| Altered mental status tier | EMERGENCY | `risk.concerning.006` was promoted from URGENT to EMERGENCY so that routing kept the tier the retired keyword list had been giving it. Unreviewed clinical content (section 5). |
+| Hand-written risk dicts | Tier derived from the flag text | A caller that supplies `red_flags_present` without `red_flag_tiers` (the JSON box, an older export) has its tiers recovered by matching the flag wording against the rule patterns; unmatched wording is treated as URGENT. A fallback, not a contract - `red_flag_tiers` is the field to supply. |
+
 
 ## 4. What the UI does with all of this
 
@@ -110,7 +143,18 @@ a diff rather than a silent change.
 * The clinician handoff card (`handoff.build_handoff`) is plain text, available to
   guests too, and repeats the ruleset hash and the disclaimer. It lists what was
   measured *and* what was not, because "not measured" is the thing a clinician
-  most needs to notice.
+  most needs to notice. It is rendered with `st.code` (Streamlit escapes the
+  content) and downloaded as `.txt`; nothing on that path uses
+  `unsafe_allow_html`, so patient text can never become markup.
+* **The original words survive every correction.** `raw_narrative` is set once by
+  the front door (the typed text, or the checklist selections) and is never
+  rewritten. Corrections change `symptoms_found` / `negated_symptoms` /
+  `timeline_onset`, which is what the rules score; `raw_narrative` is never
+  matched against a rule, so deleting "not breathing" really does stop it firing.
+  The handoff card shows both: "ORIGINAL WORDS (as given, before any correction)"
+  and, when the patient edited the extraction, "(I edited the findings below
+  after reading them back.)" - an edit is reported as an edit, never presented as
+  what the patient said.
 
 **Correction loop, remaining divergence:** corrections edit `symptoms_found` and
 `negated_symptoms` as free text, so they are matched by the same phrase list that
@@ -118,3 +162,24 @@ limited the extractor in the first place. A patient who writes "heart feels
 funny" gets no rule match; the card and the tier both say UNDETERMINED, which is
 honest but not helpful. Extending the vocabulary is a clinical-content change and
 is out of scope for this phase.
+
+## 5. Awaiting clinician review
+
+Nothing here has been signed off. These are the specific items where a reviewer's
+decision would change behaviour, most consequential first:
+
+1. **`triage.urgent.skin_infection`** - is "signs of infection (redness, warmth)"
+   URGENT (today) or NON-URGENT? Chosen URGENT conservatively (section 1).
+2. **`triage.non_urgent.fainting`** and **`risk.fainting.elderly`** - is a first
+   syncope NON-URGENT under 60 and EMERGENCY from 60, or should the cut-off differ?
+3. **`risk.concerning.006` promoted to EMERGENCY** - "altered mental status" now
+   escalates like a critical flag. Promoted to preserve prior behaviour, not on
+   evidence.
+4. **Pain 8-9/10 stays URGENT** (section 1) - the one deliberate de-escalation from
+   the retired scorer that was *not* reverted.
+5. **`risk.critical.022` narrowed to abdominal pain** (section 3) - confirm the
+   description matches the intent, and decide whether severe non-abdominal pain
+   needs its own URGENT rule.
+6. **All 72 rules** carry `source: null`, `reviewer: null`, `verified: false`. None
+   may be described as evidence-based until a named reviewer fills those in from
+   real citations.

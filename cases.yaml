@@ -182,23 +182,47 @@ cases:
   - name: checklist - seizure
     kind: checklist
     input: {emergency_symptoms: ["Seizure"]}
-    expect: {tier: URGENT}
-    tags: [known-gap, clinician-review]
-    divergence: "Critical red flag is raised, but the router's emergency keyword list has no seizure term, so it floors at URGENT. Needs a reviewed routing rule."
+    expect: {tier: EMERGENCY, red_flags_include: ["Seizure activity"]}
+    tags: [critical, clinician-review]
+    note: "Was URGENT through the retired hard-coded keyword list. Routed from risk.concerning/critical rule tiers now, so a critical flag cannot floor at URGENT."
 
   - name: checklist - fainting at age 72
     kind: checklist
     input: {age: 72, general_symptoms: ["Fainting"]}
-    expect: {tier: UNDETERMINED}
-    tags: [known-gap, clinician-review]
-    divergence: "Retired scorer made fainting an emergency at age >= 60. Age-aware routing is deferred to a follow-up branch."
+    expect: {tier: EMERGENCY, red_flags_include: ["Fainting at age 60 or older"]}
+    tags: [restored, clinician-review]
+    note: "risk.fainting.elderly (age-conditioned rule) restores the retired scorer's age >= 60 emergency."
+
+  - name: checklist - fainting at age 30
+    kind: checklist
+    input: {age: 30, general_symptoms: ["Fainting"]}
+    expect: {tier: NON-URGENT}
+    tags: [restored, clinician-review]
+    note: "triage.non_urgent.fainting: a first syncope needs an ECG within days, not home care and not an ambulance."
 
   - name: checklist - signs of infection
     kind: checklist
     input: {skin_symptoms: ["Signs of infection (redness, warmth)"]}
-    expect: {tier: UNDETERMINED}
-    tags: [known-gap, clinician-review]
-    divergence: "Retired scorer sent this to NEEDS DOCTOR; no rule in the tables matches a skin infection, so it lands in UNDETERMINED (not a reassuring tier, but not URGENT either)."
+    expect: {tier: URGENT}
+    tags: [restored, clinician-review]
+    note: "triage.urgent.skin_infection restores the retired scorer's NEEDS DOCTOR. Chosen URGENT over NON-URGENT: a spreading skin infection can become systemic quickly."
+
+  - name: narrative - severe knee pain is not a AAA red flag
+    kind: narrative
+    input: {narrative: "severe knee pain"}
+    expect:
+      tier: UNDETERMINED
+      red_flags_absent: ["Severe abdominal pain (AAA/perforation risk)"]
+    tags: [near-miss, pattern-scope]
+    note: "risk.critical.022 used to fire on any severe/acute pain. It now requires an abdominal/abdomen/belly term. UNDETERMINED is not reassurance; it means no rule classified it."
+
+  - name: narrative - severe abdominal pain is still a AAA red flag
+    kind: narrative
+    input: {narrative: "severe abdominal pain"}
+    expect:
+      tier: EMERGENCY
+      red_flags_include: ["Severe abdominal pain (AAA/perforation risk)"]
+    tags: [near-miss, pattern-scope]
 
   - name: narrative - empty input is never reassuring
     kind: narrative

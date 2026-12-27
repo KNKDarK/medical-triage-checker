@@ -14,9 +14,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
-          # gitleaks needs history to diff the pushed/PR commits.
+          # Full history, so a secret scan can see every commit and not just the
+          # tip. Required now for the commit-diff scan below, and required again
+          # when full-history scanning is switched on after the known historical
+          # credential has been rotated and purged.
           fetch-depth: 0
 
       - name: Set up Python
@@ -54,9 +57,16 @@ jobs:
 
       - name: Secret scan (gitleaks)
         # Scans the commits introduced by this push / pull request.
-        # TODO(security): also run a full-history scan (gitleaks detect) once the
-        # historical database credential has been rotated and purged from git
-        # history - enabling it before then would only report the known leak.
-        uses: gitleaks/gitleaks-action@v2
+        #
+        # GITLEAKS_LICENSE is only required for organisation-owned repositories;
+        # personal accounts and public repos run without it. If this repository
+        # ever moves under an organisation, add the repository secret - the step
+        # fails with a licence error, not a leak error, if it is missing there.
+        #
+        # TODO(security): also run a full-history scan (gitleaks git --log-opts=...)
+        # once the historical database credential has been rotated and purged -
+        # `fetch-depth: 0` above is already in place for that. Enabling it before
+        # then would only report the known leak on every run.
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

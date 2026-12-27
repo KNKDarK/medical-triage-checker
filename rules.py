@@ -121,6 +121,10 @@ def all_rules() -> List[Rule]:
         # still carry an id, a tier and a description, so they belong to the
         # ruleset hash.
         engine.VITAL_RED_FLAGS,
+        # Age-conditioned rules (e.g. fainting from 60 up). They are matched
+        # against entities rather than raw text, but they are still rules: they
+        # must have an id, a tier and provenance like every other one.
+        engine.CONTEXT_RED_FLAGS,
         router.EMERGENCY_CRITERIA,
         router.URGENT_CRITERIA,
         router.NON_URGENT_CRITERIA,

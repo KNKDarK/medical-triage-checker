@@ -190,7 +190,13 @@ class TestUrgentTriage(unittest.TestCase):
         self.assertEqual(result['care_tier'], 'URGENT')
     
     def test_severe_abdominal_pain_urgent(self):
-        """Severe acute abdominal pain should route to URGENT"""
+        """
+        Severe acute abdominal pain routes on the tier of the rule that raises
+        the flag (risk.critical.022 is EMERGENCY: AAA/perforation).
+
+        This asserted URGENT while routing used a second hard-coded keyword list
+        with no abdominal term in it. Escalated, not de-escalated.
+        """
         entities = {
             "age": 45,
             "sex": "female",
@@ -205,7 +211,9 @@ class TestUrgentTriage(unittest.TestCase):
             "worst_case_scenarios_to_exclude": ["Appendicitis", "Bowel obstruction", "AAA"]
         }
         result = route_patient(entities, risk)
-        self.assertEqual(result['care_tier'], 'URGENT')
+        # Tier comes from the rule that raised the flag (risk.critical.022 is
+        # EMERGENCY: AAA/perforation). Was URGENT under the retired keyword list.
+        self.assertEqual(result['care_tier'], 'EMERGENCY')
     
     def test_head_trauma_urgent(self):
         """Head trauma with symptoms should route to URGENT"""

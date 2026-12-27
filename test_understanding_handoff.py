@@ -18,10 +18,14 @@ from clinical_risk_assessment import ClinicalRiskAssessmentEngine
 from clinical_triage_router import TIER_RANK
 from handoff import build_handoff
 from precautions import emergency_phrases, return_precautions
+from clinical_risk_assessment import assess_clinical_risk
+from medical_entity_extractor import extract_medical_entities
 from understanding import (
+    PEDIATRIC_VITALS_WARNING,
     correct_entities,
     entity_signature,
     format_findings,
+    paediatric_vitals_warning,
     parse_terms,
     understanding_summary,
 )
@@ -222,3 +226,109 @@ class TestClinicianHandoff:
             assess_narrative("chest pain"),
         )
         assert "WHAT TO TELL THE CLINICIAN" in narrative_card
+
+
+class TestRawNarrativeSurvivesCorrections:
+    """
+    Corrections change what the rules see, never what the patient said.
+
+    Without this, a patient who edits the extraction silently rewrites their own
+    history - and the clinician gets a card that no longer matches the words the
+    patient used.
+    """
+
+    def test_extractor_keeps_the_words_verbatim(self):
+        entities = extract_medical_entities("He is not breathing")
+        assert entities["raw_narrative"] == "He is not breathing"
+
+    def test_correction_preserves_the_raw_narrative(self):
+        entities = extract_medical_entities("he is not breathing")
+        corrected = correct_entities(entities, findings="mild fatigue")
+        assert corrected["raw_narrative"] == entities["raw_narrative"]
+        assert corrected["symptoms_found"] == ["mild fatigue"]
+
+    def test_removing_an_arrest_phrase_stops_it_firing(self):
+        entities = extract_medical_entities("he is not breathing")
+        assert build_assessment(entities).tier == "EMERGENCY"
+
+        corrected = correct_entities(entities, findings="mild fatigue")
+        assessment = build_assessment(corrected)
+        assert assessment.tier != "EMERGENCY"
+        assert "Not breathing (respiratory arrest)" not in assessment.red_flags
+
+    def test_raw_narrative_never_feeds_the_matchers(self):
+        # If it did, the removed arrest phrase would keep firing.
+        corrected = correct_entities(
+            extract_medical_entities("he is not breathing"), findings="mild fatigue"
+        )
+        risk = assess_clinical_risk(corrected)
+        assert risk["red_flags_present"] == []
+
+    def test_handoff_shows_both_the_words_and_the_correction(self):
+        corrected = correct_entities(
+            extract_medical_entities("he is not breathing"), findings="mild fatigue"
+        )
+        card = build_handoff(corrected, {}, build_assessment(corrected), corrected=True)
+        assert "ORIGINAL WORDS" in card
+        assert "he is not breathing" in card
+        assert "Findings: mild fatigue" in card
+        assert "I edited the findings" in card
+
+    def test_handoff_says_nothing_about_editing_when_untouched(self):
+        entities = extract_medical_entities("mild fatigue")
+        card = build_handoff(entities, {}, build_assessment(entities))
+        assert "he is not breathing" not in card
+        assert "I edited the findings" not in card
+
+
+class TestPaediatricVitalsWarning:
+    def test_warning_only_when_under_18_and_vitals_present(self):
+        vitals = vitals_from_checklist(101.0, 100, 97, 110)
+        assert paediatric_vitals_warning(7, vitals) == PEDIATRIC_VITALS_WARNING
+        assert paediatric_vitals_warning(17, vitals) == PEDIATRIC_VITALS_WARNING
+        assert paediatric_vitals_warning(18, vitals) is None
+        assert paediatric_vitals_warning(7, {}) is None
+        assert paediatric_vitals_warning(7, None) is None
+        assert paediatric_vitals_warning(None, vitals) is None
+
+    def test_warning_reaches_the_understanding_summary(self):
+        summary = understanding_summary(
+            entities_from_checklist(age=9, general_symptoms=["Fatigue"]),
+            vitals_from_checklist(101.5, None, None, None),
+        )
+        assert summary["warning"] == PEDIATRIC_VITALS_WARNING
+
+    def test_warning_reaches_the_handoff_card(self):
+        entities = entities_from_checklist(age=9, general_symptoms=["Fatigue"])
+        vitals = vitals_from_checklist(101.5, None, None, None)
+        card = build_handoff(entities, vitals, build_assessment(entities, vitals))
+        assert "ADULT VITAL RANGES ONLY" in card
+        assert PEDIATRIC_VITALS_WARNING in card
+
+    def test_no_warning_for_adults(self):
+        entities = entities_from_checklist(age=34, general_symptoms=["Fatigue"])
+        vitals = vitals_from_checklist(101.5, None, None, None)
+        card = build_handoff(entities, vitals, build_assessment(entities, vitals))
+        assert "ADULT VITAL RANGES ONLY" not in card
+
+
+class TestHandoffIsPlainText:
+    """The card is copied into messages; it must never be HTML."""
+
+    def test_card_is_rendered_as_plain_text_in_the_app(self):
+        # st.code (Streamlit escapes its content) and a .txt download - the app
+        # never passes the card through unsafe_allow_html.
+        source = open("streamlit_app.py", encoding="utf-8").read()
+        assert "st.code(_handoff" in source
+        assert "build_handoff(" in source
+        assert "unsafe_allow_html=True,\n        )" not in source.split("st.code(_handoff")[1][:400]
+
+    def test_card_has_no_html_escapes_of_its_own(self):
+        entities = correct_entities(
+            entities_from_checklist(), findings="<b>pain</b> & co"
+        )
+        card = build_handoff(entities, {}, build_assessment(entities))
+        # html.escape() would turn these into &lt;b&gt;; the card is text, so the
+        # characters stay as the patient typed them and are never interpreted.
+        assert "<b>pain</b> & co" in card
+        assert "&lt;" not in card

@@ -23,6 +23,30 @@ def test_all_rules_are_rule_instances():
     assert all(isinstance(rule, Rule) for rule in rules)
 
 
+def test_every_engine_table_reaches_the_inventory():
+    """
+    No rule table may exist outside ``all_rules()``.
+
+    The age-conditioned table was added in commit 4 and was briefly invisible to
+    the inventory and the hash: a rule with no provenance is worse than no rule,
+    because nothing flags it as unreviewed.
+    """
+    from clinical_risk_assessment import ClinicalRiskAssessmentEngine
+    from clinical_triage_router import ClinicalTriageRouter
+
+    engine = ClinicalRiskAssessmentEngine()
+    router = ClinicalTriageRouter()
+    for table in (
+        engine.ABSENCE_RED_FLAGS, engine.CRITICAL_RED_FLAGS, engine.CONCERNING_FLAGS,
+        engine.VITAL_RED_FLAGS, engine.CONTEXT_RED_FLAGS,
+        router.EMERGENCY_CRITERIA, router.URGENT_CRITERIA, router.NON_URGENT_CRITERIA,
+        router.HOME_CARE_CRITERIA, router.EXCLUSION_FLOOR_CRITERIA,
+        router.UNDETERMINED_CRITERIA,
+    ):
+        for rule_id in table:
+            assert rule_id in rule_ids(all_rules()), f"{rule_id} is missing from all_rules()"
+
+
 def test_rule_ids_are_unique_and_non_empty():
     ids = rule_ids(all_rules())
     assert all(rule_id and not rule_id.strip() == "" for rule_id in ids)

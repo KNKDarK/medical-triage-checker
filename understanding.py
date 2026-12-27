@@ -24,7 +24,22 @@ __all__ = [
     "correct_entities",
     "understanding_summary",
     "entity_signature",
+    "paediatric_vitals_warning",
+    "PEDIATRIC_VITALS_WARNING",
 ]
+
+#: Shown whenever a child's vitals are entered. The thresholds in
+#: ``clinical_risk_assessment`` are adult values, so a child can be flagged for a
+#: reading that is normal for their age (and, more dangerously, a reading that is
+#: abnormal for a child may not be flagged at all).
+PEDIATRIC_VITALS_WARNING = (
+    "Vital-sign thresholds in this tool are ADULT ranges only. This person is under 18, "
+    "so a measured temperature, heart rate, breathing or blood pressure may be normal for "
+    "their age yet still be flagged here, and a value that is abnormal for a child may not "
+    "be flagged at all. Ask a clinician to interpret these numbers."
+)
+
+PEDIATRIC_AGE = 18
 
 _SEPARATORS = re.compile(r"[,;\n\r]+")
 
@@ -72,7 +87,11 @@ def correct_entities(entities: Dict[str, Any],
     Returns:
         A new, validated entity dict.
     """
+    # The original wording is carried through untouched: corrections replace what
+    # the *rules* see, they never rewrite what the patient said. handoff.py shows
+    # both, and the rules never match against raw_narrative.
     corrected = dict(entities or {})
+    corrected.setdefault("raw_narrative", "")
 
     if findings is not None:
         corrected["symptoms_found"] = parse_terms(findings)
@@ -98,14 +117,33 @@ def correct_entities(entities: Dict[str, Any],
     return validate_extracted_entities(corrected)
 
 
+def paediatric_vitals_warning(age: Optional[int],
+                             vitals: Optional[Dict[str, Any]] = None
+                             ) -> Optional[str]:
+    """
+    Return the adult-ranges warning when a child's vitals are in play.
+
+    Conditions: age is known and under 18, and at least one vital was measured.
+    Without a measured value there is nothing to misread, so no warning.
+    """
+    if age is None or age >= PEDIATRIC_AGE:
+        return None
+    measured = [
+        value for value in (vitals or {}).values()
+        if value is not None and str(value).strip() != ""
+    ]
+    return PEDIATRIC_VITALS_WARNING if measured else None
+
+
 def understanding_summary(entities: Dict[str, Any],
                           vitals: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
     Describe what the tool understood, for display.
 
     Returns a dict with ``findings``, ``denials``, ``timeline``, ``age``,
-    ``sex``, ``conditions``, ``measured_vitals`` and ``unmeasured_vitals`` -
-    already tidied for reading, but not escaped (the UI escapes on render).
+    ``sex``, ``conditions``, ``raw_narrative``, ``measured_vitals``,
+    ``unmeasured_vitals`` and ``warning`` - already tidied for reading, but not
+    escaped (the UI escapes on render).
     """
     vitals = vitals or {}
     measured = {
@@ -121,6 +159,8 @@ def understanding_summary(entities: Dict[str, Any],
     unmeasured = [label for key, label in labels.items() if key not in measured]
 
     return {
+        "raw_narrative": tidy(entities.get("raw_narrative", "")),
+        "warning": paediatric_vitals_warning(entities.get("age"), measured),
         "findings": [tidy(term) for term in entities.get("symptoms_found") or []],
         "denials": [tidy(term) for term in entities.get("negated_symptoms") or []],
         "timeline": tidy(entities.get("timeline_onset", "")),

@@ -275,7 +275,7 @@ class TestEntityValidation(unittest.TestCase):
                 "red_flags_present": [],
                 "critical_missing_data_points": [],
                 "worst_case_scenarios_to_exclude": [],
-                "vital_red_flags": [],
+                "red_flag_tiers": {},
             },
         )
 
@@ -364,14 +364,12 @@ class TestChecklistFrontDoor(unittest.TestCase):
             "EMERGENCY",
         )
 
-    def test_seizure_is_at_least_urgent(self):
-        # Seizure is a critical red flag but the router's emergency keyword list
-        # has no seizure term, so it floors at URGENT (see DIVERGENCES.md: the
-        # ruleset should route by rule tier once risk.critical.022's over-broad
-        # pattern is reviewed). URGENT is still an escalation from the retired
-        # scorer, which sent this to HOME CARE.
+    def test_seizure_is_emergency(self):
+        # The router used to decide EMERGENCY from a second, hand-written keyword
+        # list that had no seizure term, so this critical flag floored at URGENT.
+        # Routing now reads the tier of the rule that raised the flag.
         result = checklist_assessment(emergency_symptoms=["Seizure"])
-        self.assertEqual(result.tier, "URGENT")
+        self.assertEqual(result.tier, "EMERGENCY")
         self.assertIn("Seizure activity", result.red_flags)
 
     def test_severe_pain_is_urgent(self):
@@ -426,13 +424,41 @@ class TestChecklistFrontDoor(unittest.TestCase):
         self.assertEqual(unmeasured.score, measured_normal.score)
 
     def test_fainting_is_never_a_reassuring_tier(self):
-        # Known divergence: the retired scorer made fainting an emergency at
-        # age >= 60. Age-aware routing is deliberately deferred (see
-        # DIVERGENCES.md), so today fainting is UNDETERMINED at any age - which
-        # is not a reassuring tier, but it is not EMERGENCY either.
-        for age in (30, 72):
-            self.assertEqual(checklist_assessment(age=age, general_symptoms=["Fainting"]).tier,
-                             "UNDETERMINED")
+        # Restored in commit 4: triage.non_urgent.fainting puts a first faint at
+        # NON-URGENT (an ECG within days, not home care) and the age-conditioned
+        # risk.fainting.elderly rule puts it back at EMERGENCY from 60 up, which
+        # is what the retired scorer did.
+        self.assertEqual(
+            checklist_assessment(age=30, general_symptoms=["Fainting"]).tier, "NON-URGENT"
+        )
+        self.assertEqual(
+            checklist_assessment(age=72, general_symptoms=["Fainting"]).tier, "EMERGENCY"
+        )
+
+    def test_age_missing_does_not_trigger_the_elderly_rule(self):
+        # No age, no age-conditioned escalation - fainting stays NON-URGENT.
+        self.assertEqual(
+            checklist_assessment(general_symptoms=["Fainting"]).tier, "NON-URGENT"
+        )
+
+    def test_signs_of_infection_is_urgent(self):
+        result = checklist_assessment(skin_symptoms=["Signs of infection (redness, warmth)"])
+        self.assertEqual(result.tier, "URGENT")
+
+    def test_severe_knee_pain_is_not_an_aaa_red_flag(self):
+        # risk.critical.022 used to match any "severe/acute pain" because the
+        # abdominal word was optional.
+        from clinical_risk_assessment import assess_clinical_risk
+        from medical_entity_extractor import extract_medical_entities
+
+        knee = assess_clinical_risk(extract_medical_entities("severe knee pain"))
+        abdomen = assess_clinical_risk(extract_medical_entities("severe abdominal pain"))
+        self.assertNotIn(
+            "Severe abdominal pain (AAA/perforation risk)", knee["red_flags_present"]
+        )
+        self.assertIn(
+            "Severe abdominal pain (AAA/perforation risk)", abdomen["red_flags_present"]
+        )
 
     def test_score_is_bounded(self):
         result = checklist_assessment(

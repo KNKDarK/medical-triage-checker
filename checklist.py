@@ -328,9 +328,20 @@ def entities_from_checklist(*,
 
     normalised_sex = normalise(sex) if sex and sex != "Select" else None
 
+    # The "original words" for the checklist are its selections; the handoff card
+    # shows them next to any correction the patient makes.
+    raw_parts = list(labels)
+    if pain_level:
+        location_text = f" in {' and '.join(pain_locations)}" if pain_locations else ""
+        raw_parts.append(f"pain {pain_level}/10{location_text}")
+    if duration > 0:
+        raw_parts.append(f"for {duration} day" + ("s" if duration != 1 else ""))
+    raw_narrative = ("selected: " + "; ".join(raw_parts)) if raw_parts else ""
+
     return {
         "age": int(age) if age is not None else None,
         "sex": normalised_sex or None,
+        "raw_narrative": raw_narrative,
         "chief_complaint": ", ".join(symptoms),
         "symptoms_found": symptoms,
         "timeline_onset": timeline,

@@ -483,6 +483,9 @@ with tab_report:
         # "tight chest" did not become "chest pain" can fix it instead of
         # silently receiving a less urgent tier.
         # ------------------------------------------------------------------
+        # Keep the extraction as it was, so the handoff can show the original
+        # wording next to whatever the patient changes below.
+        _extracted_entities = dict(_entities)
         _understood = understanding_summary(_entities, _vitals)
         _signature = entity_signature(_entities, _vitals)
         if st.session_state.get("_understood_signature") != _signature:
@@ -523,6 +526,10 @@ with tab_report:
             timeline_text = st.text_input("Timeline", key="understood_timeline",
                                           help="e.g. 3 days, since yesterday")
 
+            if _understood["warning"]:
+                # Adult thresholds only: say so before the numbers are read.
+                st.warning(escape_html(_understood["warning"]))
+
             _measured = ", ".join(
                 f"{key} {value}" for key, value in _understood["measured_vitals"].items()
             ) or "nothing measured"
@@ -540,6 +547,13 @@ with tab_report:
             findings=findings_text,
             denials=denials_text,
             timeline=timeline_text,
+        )
+        # True when the patient changed what the rules will see. The original
+        # words are untouched either way and are shown in the handoff card.
+        _edited = (
+            list(_entities["symptoms_found"]) != list(_extracted_entities["symptoms_found"])
+            or list(_entities["negated_symptoms"]) != list(_extracted_entities["negated_symptoms"])
+            or _entities["timeline_onset"] != _extracted_entities["timeline_onset"]
         )
         ASSESSMENT = build_assessment(_entities, _vitals)
         (
@@ -705,7 +719,10 @@ with tab_report:
         # be seen today needs something to hand over, not an upsell.
         st.subheader("🧾 What to tell the clinician")
         st.caption("Copy this. It contains only what this tool recorded, plus what it did not.")
-        _handoff = build_handoff(_entities, _vitals, ASSESSMENT)
+        _handoff = build_handoff(_entities, _vitals, ASSESSMENT, corrected=_edited)
+        # st.code renders its content as plain text (Streamlit escapes it) and
+        # gives the copy button; the download is .txt. Nothing here is passed
+        # through unsafe_allow_html, so user text can never become markup.
         st.code(_handoff, language="")
         st.download_button(
             "📥 Download clinician handoff (.txt)",

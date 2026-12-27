@@ -168,3 +168,25 @@ def test_divergences_from_the_retired_scorer_are_recorded():
         and not case.get("divergence")
     ]
     assert not undocumented, f"known-gap cases without a divergence note: {undocumented}"
+
+
+def test_cases_closed_in_commit_4_are_not_tagged_as_gaps():
+    """
+    The three known gaps are fixed; nothing may quietly re-open them.
+
+    Each of these used to be `tags: [known-gap]` with a written divergence. If a
+    later change makes one fail, it must be re-tagged *and* re-explained in
+    DIVERGENCES.md, not re-labelled as known-gap.
+    """
+    by_name = {case["name"]: case for case in CASES}
+    closed = {
+        "checklist - seizure": "EMERGENCY",
+        "checklist - fainting at age 72": "EMERGENCY",
+        "checklist - signs of infection": "URGENT",
+    }
+    for name, tier in closed.items():
+        case = by_name[name]
+        assert "known-gap" not in case.get("tags", []), f"{name} is a closed gap"
+        assert case["expect"]["tier"] == tier, f"{name}: {case['expect']['tier']} != {tier}"
+        assert case.get("note"), f"{name}: a restored case must say why"
+
